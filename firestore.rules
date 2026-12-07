@@ -1,0 +1,195 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isStudent() {
+      return isSignedIn() && userDoc().role == 'student';
+    }
+
+    function isGuardian() {
+      return isSignedIn() && userDoc().role == 'guardian';
+    }
+
+    function isWorkspaceMember() {
+      return isStudent() || isGuardian();
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isLinkedGuardian(studentId) {
+      return isGuardian() &&
+        exists(/databases/$(database)/documents/guardianLinks/$(request.auth.uid + '_' + studentId));
+    }
+
+    function isStudentOrGuardian(studentId) {
+      return isOwner(studentId) || isLinkedGuardian(studentId);
+    }
+
+    // Users & Guardian Links: role changes are server-only (Admin SDK)
+    match /users/{uid} {
+      allow read: if isStudentOrGuardian(uid);
+      allow create, update, delete: if false;
+    }
+
+    match /guardianLinks/{linkId} {
+      allow read: if isSignedIn() && (
+        resource.data.guardianId == request.auth.uid ||
+        resource.data.studentId == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /userSettings/{uid} {
+      allow read: if isOwner(uid) || isLinkedGuardian(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'theme', 'teachingLanguage', 'dailyStudyMinutes', 'targetScore', 'targetExamDate', 'reducedMotion', 'updatedAt'])
+        && (!('uid' in request.resource.data) || request.resource.data.uid == uid);
+      allow delete: if false;
+    }
+
+    // The syllabus catalog is private to provisioned workspace users.
+    match /syllabusVersions/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+    match /subjects/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+    match /chapters/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+    match /topics/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+    match /diagramAssets/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+    match /achievements/{id} { allow read: if isWorkspaceMember(); allow write: if false; }
+
+    match /questions/{questionId} {
+      allow read, write: if false;
+    }
+
+    // STRICTLY SERVER-ONLY: Answer Keys, Internal Validation, Provenance, AI Jobs
+    match /questionAnswerKeys/{id} { allow read, write: if false; }
+    match /examAnswerKeys/{id} { allow read, write: if false; }
+    match /questionVersions/{id} { allow read, write: if false; }
+    match /sourceDocuments/{id} { allow read, write: if false; }
+    match /questionValidationRuns/{id} { allow read, write: if false; }
+
+    // Exams & Attempts (Authoritative server state — students fetch sanitized active/completed papers via API)
+    match /exams/{examId} {
+      allow read, write: if false;
+    }
+
+    match /examAttempts/{attemptId} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    match /dailyAssignments/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    match /omrUploads/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    match /omrRecognitionResults/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    match /evaluationJobs/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    // Learning, Mistakes, Revision, Analytics, XP, Skips (Server-written)
+    match /quizAttempts/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /practiceAttempts/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /mistakeRecords/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /revisionTasks/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /masteryStats/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /dailyStats/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /weeklyStats/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /monthlyStats/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /goals/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /xpEvents/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /userAchievements/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /streaks/{uid} {
+      allow read: if isStudentOrGuardian(uid);
+      allow write: if false;
+    }
+    match /skipRecords/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /studyPlans/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+    match /teacherConversations/{id} {
+      allow read: if isSignedIn() && isOwner(resource.data.studentId);
+      allow write: if false;
+    }
+    match /teacherMessages/{id} {
+      allow read: if isSignedIn() && isOwner(resource.data.studentId);
+      allow write: if false;
+    }
+    match /aiExplanations/{id} {
+      allow read, write: if false;
+    }
+    match /scoreAdjustments/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow write: if false;
+    }
+
+    // Question Fault Reports (created exclusively via server API for Zod validation + quarantine)
+    match /questionReports/{id} {
+      allow read: if isSignedIn() && isStudentOrGuardian(resource.data.studentId);
+      allow create, update, delete: if false;
+    }
+
+    // Guardian System Monitoring & Performance Reports
+    match /guardianReports/{id} { allow read, write: if false; }
+    match /aiUsage/{id} { allow read, write: if false; }
+    match /aiJobs/{id} { allow read, write: if false; }
+    match /automationRuns/{id} { allow read, write: if false; }
+    match /systemAlerts/{id} { allow read, write: if false; }
+  }
+}

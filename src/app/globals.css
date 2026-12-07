@@ -1,0 +1,197 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-main: #f5f2ff;
+  --bg-card: #ffffff;
+  --bg-secondary: #ddd0ff;
+  --bg-elevated: rgba(255, 255, 255, 0.74);
+  --primary: #6c44d9;
+  --primary-deep: #4b2e83;
+  --primary-vibrant: #9671f6;
+  --primary-soft: #bca6ff;
+  --text-primary: #25183e;
+  --text-muted: #706481;
+  --border-subtle: #e5dcfa;
+  --success: #16a34a;
+  --error: #dc2626;
+  --warning: #d97706;
+  --glass-highlight: rgba(255, 255, 255, 0.85);
+}
+
+.dark {
+  --bg-main: #100d20;
+  --bg-card: #211a38;
+  --bg-secondary: #39275e;
+  --bg-elevated: rgba(33, 26, 56, 0.74);
+  --primary: #9671f6;
+  --primary-deep: #4b2e83;
+  --primary-vibrant: #9671f6;
+  --primary-soft: #bca6ff;
+  --text-primary: #f5f2ff;
+  --text-muted: #bcafcf;
+  --border-subtle: #35294f;
+  --success: #4ade80;
+  --error: #f87171;
+  --warning: #fbbf24;
+  --glass-highlight: rgba(188, 166, 255, 0.14);
+}
+
+@theme inline {
+  --color-background: var(--bg-main);
+  --color-card: var(--bg-card);
+  --color-secondary: var(--bg-secondary);
+  --color-primary: var(--primary);
+  --color-foreground: var(--text-primary);
+  --color-muted: var(--text-muted);
+  --color-border: var(--border-subtle);
+  --color-success: var(--success);
+  --color-error: var(--error);
+  --color-warning: var(--warning);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-jakarta), var(--font-inter), sans-serif;
+  --font-paper: var(--font-noto-serif), Georgia, serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: var(--font-heading);
+}
+
+.font-paper {
+  font-family: var(--font-paper);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Aurora / Mesh Gradient UI (used selectively on login, dashboard heroes, AI teacher) */
+.aurora-bg {
+  background-image:
+    radial-gradient(at 8% 8%, rgba(150, 113, 246, 0.22) 0px, transparent 48%),
+    radial-gradient(at 92% 12%, rgba(188, 166, 255, 0.34) 0px, transparent 44%),
+    radial-gradient(at 52% 94%, rgba(108, 68, 217, 0.14) 0px, transparent 52%);
+}
+
+.dark .aurora-bg {
+  background-image:
+    radial-gradient(at 10% 10%, rgba(108, 68, 217, 0.32) 0px, transparent 50%),
+    radial-gradient(at 90% 16%, rgba(75, 46, 131, 0.44) 0px, transparent 46%),
+    radial-gradient(at 50% 92%, rgba(150, 113, 246, 0.2) 0px, transparent 54%);
+}
+
+.aurora-hero {
+  background: linear-gradient(135deg, #4b2e83 0%, #6c44d9 52%, #9671f6 100%);
+  color: #f5f2ff;
+  box-shadow: 0 22px 46px -18px rgba(75, 46, 131, 0.55);
+}
+
+/* Glassmorphism Surface */
+.glass-surface {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 16px 38px -16px rgba(75, 46, 131, 0.16);
+}
+
+.dark .glass-surface {
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 20px 44px -16px rgba(0, 0, 0, 0.62);
+}
+
+/* Soft UI / Bento Card */
+.soft-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 24px;
+  box-shadow:
+    0 10px 30px -14px rgba(75, 46, 131, 0.14),
+    0 2px 6px -2px rgba(75, 46, 131, 0.06);
+}
+
+.dark .soft-card {
+  box-shadow:
+    0 16px 40px -16px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Neumorphic Tactile Surface (used on interactive quiz cards & controls) */
+.neu-surface {
+  background: linear-gradient(145deg, #ffffff, #f0ebff);
+  border: 1px solid #e5dcfa;
+  box-shadow:
+    8px 8px 20px rgba(75, 46, 131, 0.08),
+    -6px -6px 16px rgba(255, 255, 255, 0.9);
+}
+
+.dark .neu-surface {
+  background: linear-gradient(145deg, #251d3f, #1b1530);
+  border: 1px solid #35294f;
+  box-shadow:
+    8px 8px 22px rgba(6, 4, 14, 0.65),
+    -4px -4px 14px rgba(150, 113, 246, 0.06);
+}
+
+/* Distraction-Free Question Paper Surface */
+.exam-paper-surface {
+  background: #ffffff;
+  color: #181326;
+  border: 1px solid #d9d2eb;
+}
+
+.dark .exam-paper-surface {
+  background: #18132b;
+  color: #f5f2ff;
+  border: 1px solid #35294f;
+}
+
+@keyframes workspace-loading-orbit {
+  to { transform: rotate(1turn); }
+}
+
+.workspace-loading-orbit {
+  animation: workspace-loading-orbit 1.35s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-loading-orbit {
+    animation: none;
+  }
+
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

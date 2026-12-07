@@ -1,0 +1,7 @@
+# Gemini request limits
+
+The application reserves one Firestore request slot per outbound structured call or retry. The SDK's automatic retry loop is disabled for these calls. Transient failures use bounded backoff and jitter. Quota-exhaustion responses stop automatic retries for that request. The Learning and Exam clients still use separate credentials and per-engine budgets.
+
+Configure `GEMINI_PROJECT_RPM_LIMIT` and `GEMINI_PROJECT_RPD_LIMIT` as optional conservative app-wide caps. Set `GEMINI_MODEL_LIMITS` to a JSON object keyed by the exact enabled model name with optional `rpm` and `rpd` numbers. Apply the same settings in Next.js and Firebase Functions when they use the same Gemini project. Reservations for the configured windows and the engine's daily counter occur in one Firestore transaction. Minute windows roll over 60 seconds. Daily provider windows align to midnight Pacific, separately from the IST study calendar. Use the actual limits from the project's AI Studio configuration when setting caps. [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+
+The token-mint request is included when a server opens Live Voice. Streaming inference over its client connection remains governed by Gemini's separate provider limits. The app has no verified project TPM limiter or monthly spend cap yet. Deterministic numerical items, scoring and revision schedules do not require a generation request.

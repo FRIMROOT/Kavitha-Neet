@@ -1,0 +1,62 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (allow .env.example)
+.env*
+!.env.example
+
+# firebase & service accounts
+*serviceAccount*.json
+*firebase-adminsdk*.json
+firebase-debug.log*
+/firestore-debug.log*
+.firebase/
+/apphosting.local.yaml
+functions/lib/
+functions/node_modules/
+
+# test artifacts
+test-results/
+playwright-report/
+/output/
+
+# Internal release evidence
+/docs/FINAL_GO_LIVE_AUDIT.md
+/docs/RELEASE_BLOCKERS.md
+/docs/PRODUCTION_READINESS_REPORT.md
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts

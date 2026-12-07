@@ -1,0 +1,104 @@
+# Firebase App Hosting preview for the private student workspace.
+runConfig:
+  minInstances: 0
+  maxInstances: 1
+  concurrency: 4
+  cpu: 1
+  memoryMiB: 768
+env:
+  - variable: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+    value: "gurudev-f047e.firebaseapp.com"
+    availability: [ BUILD, RUNTIME ]
+  - variable: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+    value: "gurudev-f047e"
+    availability: [ BUILD, RUNTIME ]
+  - variable: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+    value: "418301254211"
+    availability: [ BUILD, RUNTIME ]
+  - variable: NEXT_PUBLIC_FIREBASE_APP_ID
+    value: "1:418301254211:web:1eb7669e349539e8af52f6"
+    availability: [ BUILD, RUNTIME ]
+  - variable: NEXT_PUBLIC_USE_FIREBASE_EMULATORS
+    value: "false"
+    availability: [ BUILD, RUNTIME ]
+  - variable: FIREBASE_PROJECT_ID
+    value: "gurudev-f047e"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_EXAM_GENERATION_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_EXAM_VALIDATION_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_OMR_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_EXAM_TEACHER_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_LEARNING_GENERATION_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_LEARNING_VALIDATION_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_LEARNING_TEACHER_MODEL
+    value: "gemini-3.5-flash-lite"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_LIVE_MODEL
+    value: "gemini-4-live"
+    availability: [ RUNTIME ]
+  - variable: CRON_OIDC_AUDIENCE
+    value: "https://kavitha-neet-preview--gurudev-f047e.asia-east1.hosted.app/api/c\
+      ron/daily"
+    availability: [ RUNTIME ]
+  - variable: CRON_OIDC_SERVICE_ACCOUNT
+    value: "kavitha-scheduler@gurudev-f047e.iam.gserviceaccount.com"
+    availability: [ RUNTIME ]
+  - variable: OMR_ARCHIVE_PHOTOS
+    value: "false"
+    availability: [ RUNTIME ]
+  - variable: EXAM_AI_DAILY_REQUEST_LIMIT
+    value: "100"
+    availability: [ RUNTIME ]
+  - variable: LEARNING_AI_DAILY_REQUEST_LIMIT
+    value: "45"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_RPM_LIMIT
+    value: "12"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_RPD_LIMIT
+    value: "110"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_INPUT_TPM_LIMIT
+    value: "70000"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_DAILY_INPUT_TOKENS
+    value: "450000"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_MONTHLY_MICRO_USD
+    value: "15000000"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_PROJECT_REQUEST_RESERVATION_MICRO_USD
+    value: "20000"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_MODEL_LIMITS
+    value: "{\"gemini-3.5-flash-lite\":{\"rpm\":12,\"rpd\":105,\"tpm\":65000,\"dail\
+      yInputTokens\":425000},\"gemini-4-live\":{\"rpm\":2,\"rpd\":4,\"tpm\":100\
+      00,\"dailyInputTokens\":30000}}"
+    availability: [ RUNTIME ]
+  - variable: AI_RESERVE_EXAM_DAYS
+    value: "1"
+    availability: [ RUNTIME ]
+  - variable: GEMINI_EXAM_API_KEY
+    secret: kavitha-exam-key
+    availability: [ RUNTIME ]
+  - variable: GEMINI_LEARNING_API_KEY
+    secret: kavitha-learning-key
+    availability: [ RUNTIME ]
+  - variable: CRON_SECRET
+    secret: kavitha-cron-secret
+    availability: [ RUNTIME ]
+  - variable: ALLOWED_LOGIN_EMAILS
+    secret: kavitha-allowed-login
+    availability: [ RUNTIME ]

@@ -1,0 +1,37 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // The protected API validates the image before an Admin SDK upload.
+    match /omr-uploads/{studentId}/{attemptId}/{fileName} {
+      allow read: if isOwner(studentId);
+      allow write: if false;
+    }
+
+    // Processed OMR crops (server-written only)
+    match /omr-crops/{studentId}/{attemptId}/{fileName} {
+      allow read: if isOwner(studentId);
+      allow write: if false;
+    }
+
+    // AI Teacher doubt images
+    match /teacher-doubts/{studentId}/{convId}/{fileName} {
+      allow read: if isOwner(studentId);
+      allow write: if false;
+    }
+
+    // Verified static biological diagram assets
+    match /diagram-assets/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+  }
+}

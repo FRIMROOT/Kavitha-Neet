@@ -1,0 +1,323 @@
+import sharp from "sharp";
+import { APP_CONFIG } from "@/config/app-config";
+import { callCoreExamAI } from "@/lib/ai/clients/exam-client";
+import { PROMPT_VERSIONS } from "@/lib/ai/shared/prompt-versions";
+import { OMRRecognitionSectionSchema } from "@/schemas/ai-schemas";
+import type { OMRBubbleAnswer } from "@/types/domain";
+
+export interface ImageQualityReport {
+  acceptable: boolean;
+  width: number;
+  height: number;
+  reason?: string;
+}
+
+export interface CroppedOMRColumn {
+  pageNumber: number;
+  columnIndex: number;
+  startQuestion: number;
+  endQuestion: number;
+  base64Jpeg: string;
+}
+
+async function validateAndNormalizeSheet(
+  imageBuffer: Buffer,
+  targetWidth: number
+): Promise<{
+  quality: ImageQualityReport;
+  normalizedBuffer?: Buffer;
+  normW: number;
+  normH: number;
+}> {
+  const base = sharp(imageBuffer).rotate();
+  const meta = await base.metadata();
+  const width = meta.width ?? 0;
+  const height = meta.height ?? 0;
+
+  if (width < 600 || height < 700) {
+    return {
+      quality: {
+        acceptable: false,
+        width,
+        height,
+        reason: `Image resolution (${width}x${height}) is too low. Please retake a clearer full-page photo.`,
+      },
+      normW: width,
+      normH: height,
+    };
+  }
+
+  const normalizedBuffer = await base
+    .resize({ width: targetWidth, withoutEnlargement: false })
+    .grayscale()
+    .normalise()
+    .jpeg({ quality: 90 })
+    .toBuffer();
+
+  const stats = await sharp(normalizedBuffer).stats();
+  const channel = stats.channels[0];
+  if (channel && (channel.stdev < 10 || channel.mean < 30 || channel.mean > 253)) {
+    return {
+      quality: {
+        acceptable: false,
+        width,
+        height,
+        reason:
+          "Uploaded photo appears blank, overexposed, or too dark/blurry to detect bubbles reliably. Please retake in bright even lighting.",
+      },
+      normW: width,
+      normH: height,
+    };
+  }
+
+  const normMeta = await sharp(normalizedBuffer).metadata();
+  return {
+    quality: { acceptable: true, width: normMeta.width ?? targetWidth, height: normMeta.height ?? targetWidth },
+    normalizedBuffer,
+    normW: normMeta.width ?? targetWidth,
+    normH: normMeta.height ?? Math.round(targetWidth * 1.41),
+  };
+}
+
+/**
+ * Official NTA single-page A4 OMR preprocessor (all 180 MCQs across 4 right-side columns:
+ * Q001-045, Q046-090, Q091-135, Q136-180). Splits each 45-row column into crisp upper (23 Qs)
+ * and lower (22 Qs) strips (8 strips total) for high-precision bubble detection.
+ */
+export async function preprocessOfficialSinglePageOMR(imageBuffer: Buffer): Promise<{
+  quality: ImageQualityReport;
+  normalizedBase64?: string;
+  columns: CroppedOMRColumn[];
+}> {
+  const norm = await validateAndNormalizeSheet(imageBuffer, 2200);
+  if (!norm.quality.acceptable || !norm.normalizedBuffer) {
+    return { quality: norm.quality, columns: [] };
+  }
+
+  const { normalizedBuffer, normW, normH } = norm;
+  // Right response panel spans roughly x: 31%..97%, y: 5%..90%
+  const gridLeft = Math.floor(normW * 0.305);
+  const gridRight = Math.floor(normW * 0.975);
+  const totalGridW = Math.max(200, gridRight - gridLeft);
+  const colW = Math.floor(totalGridW / 4);
+
+  const gridTop = Math.floor(normH * 0.045);
+  const gridBottom = Math.floor(normH * 0.905);
+  const totalGridH = Math.max(200, gridBottom - gridTop);
+  const upperH = Math.floor(totalGridH * 0.54);
+  const lowerTop = Math.max(0, gridTop + Math.floor(totalGridH * 0.49));
+  const lowerH = Math.min(normH - lowerTop, Math.ceil(totalGridH * 0.51));
+
+  const columns: CroppedOMRColumn[] = [];
+
+  for (let col = 0; col < 4; col++) {
+    const colStartQ = col * 45 + 1;
+    const left = Math.max(0, gridLeft + col * colW - 16);
+    const width = Math.min(normW - left, colW + 32);
+
+    const upperBuf = await sharp(normalizedBuffer)
+      .extract({
+        left,
+        top: gridTop,
+        width,
+        height: Math.min(upperH, normH - gridTop),
+      })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    columns.push({
+      pageNumber: 1,
+      columnIndex: col * 2,
+      startQuestion: colStartQ,
+      endQuestion: colStartQ + 22,
+      base64Jpeg: upperBuf.toString("base64"),
+    });
+
+    const lowerBuf = await sharp(normalizedBuffer)
+      .extract({
+        left,
+        top: lowerTop,
+        width,
+        height: lowerH,
+      })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    columns.push({
+      pageNumber: 1,
+      columnIndex: col * 2 + 1,
+      startQuestion: colStartQ + 23,
+      endQuestion: colStartQ + 44,
+      base64Jpeg: lowerBuf.toString("base64"),
+    });
+  }
+
+  return {
+    quality: { acceptable: true, width: normW, height: normH },
+    normalizedBase64: normalizedBuffer.toString("base64"),
+    columns,
+  };
+}
+
+/**
+ * Legacy multi-page OMR preprocessor: slices one page (60 Qs) into 3 vertical columns (20 Qs each).
+ */
+export async function preprocessOMRPage(
+  imageBuffer: Buffer,
+  pageNumber: number
+): Promise<{
+  quality: ImageQualityReport;
+  normalizedBase64?: string;
+  columns: CroppedOMRColumn[];
+}> {
+  const norm = await validateAndNormalizeSheet(imageBuffer, 1800);
+  if (!norm.quality.acceptable || !norm.normalizedBuffer) {
+    return { quality: norm.quality, columns: [] };
+  }
+
+  const { normalizedBuffer, normW, normH } = norm;
+  const gridTop = Math.floor(normH * 0.14);
+  const gridHeight = Math.max(200, Math.floor(normH * 0.82));
+  const colWidth = Math.floor(normW / 3);
+
+  const columns: CroppedOMRColumn[] = [];
+  const pageStartQ = (pageNumber - 1) * 60 + 1;
+
+  for (let col = 0; col < 3; col++) {
+    const left = Math.max(0, col * colWidth - 15);
+    const extractWidth = Math.min(normW - left, colWidth + 30);
+    const startQuestion = pageStartQ + col * 20;
+    const endQuestion = startQuestion + 19;
+
+    const cropBuf = await sharp(normalizedBuffer)
+      .extract({
+        left,
+        top: gridTop,
+        width: extractWidth,
+        height: Math.min(gridHeight, normH - gridTop),
+      })
+      .jpeg({ quality: 88 })
+      .toBuffer();
+
+    columns.push({
+      pageNumber,
+      columnIndex: col,
+      startQuestion,
+      endQuestion,
+      base64Jpeg: cropBuf.toString("base64"),
+    });
+  }
+
+  return {
+    quality: { acceptable: true, width: normW, height: normH },
+    normalizedBase64: normalizedBuffer.toString("base64"),
+    columns,
+  };
+}
+
+/**
+ * Interprets preprocessed OMR column strips via Core Exam AI (never passes answer keys!).
+ * Automatically uses the 1-page official 4-column NTA extractor when 1 sheet is uploaded,
+ * or 3-page extraction when 2-3 sheets are uploaded.
+ */
+export async function recognizeOMRPages(params: {
+  examId: string;
+  pages: Array<{ pageNumber: number; buffer: Buffer }>;
+}): Promise<{
+  answers: OMRBubbleAnswer[];
+  reviewRequiredCount: number;
+  rejectedPages: Array<{ pageNumber: number; reason: string }>;
+}> {
+  const answerMap = new Map<number, OMRBubbleAnswer>();
+  const rejectedPages: Array<{ pageNumber: number; reason: string }> = [];
+  const allStrips: CroppedOMRColumn[] = [];
+
+  const isSinglePageOfficial = params.pages.length === 1;
+
+  for (const page of params.pages) {
+    const prep = isSinglePageOfficial
+      ? await preprocessOfficialSinglePageOMR(page.buffer)
+      : await preprocessOMRPage(page.buffer, page.pageNumber);
+
+    if (!prep.quality.acceptable) {
+      rejectedPages.push({
+        pageNumber: page.pageNumber,
+        reason: prep.quality.reason || "Unacceptable image quality",
+      });
+      continue;
+    }
+    allStrips.push(...prep.columns);
+  }
+
+  // Process strips in parallel waves of 4 for fast, accurate Gemini Vision recognition
+  for (let i = 0; i < allStrips.length; i += 4) {
+    const wave = allStrips.slice(i, i + 4);
+    await Promise.all(
+      wave.map(async (col) => {
+        const prompt = [
+          `Inspect this cropped NEET OMR column strip covering questions Q${col.startQuestion} to Q${col.endQuestion}.`,
+          `Exam ID: ${params.examId} | Template Version: ${APP_CONFIG.omrTemplateVersion}`,
+          `Each numbered row (${String(col.startQuestion).padStart(3, "0")}..${String(col.endQuestion).padStart(3, "0")}) has 4 circular bubbles labeled 1, 2, 3, 4.`,
+          `Rules:`,
+          `- If exactly one bubble is clearly darkened/filled, return status "answered" and selectedOptions: [n].`,
+          `- If no bubble is darkened, return status "unanswered" and selectedOptions: [].`,
+          `- If 2 or more bubbles are darkened, return status "multiple_marked" and selectedOptions with all marked numbers.`,
+          `- If a mark is faint or ambiguous, lower confidence below 0.80 so the student can manually confirm it. NEVER guess.`,
+        ].join("\n");
+
+        const res = await callCoreExamAI({
+          model: APP_CONFIG.ai.models.omrVision,
+          promptVersion: PROMPT_VERSIONS.omrVision,
+          taskName: `omr_recognize_p${col.pageNumber}_c${col.columnIndex}`,
+          priority: "critical",
+          systemInstruction:
+            "You are a precision OMR bubble reader. Extract darkened bubble indices strictly from visual evidence in the image.",
+          prompt,
+          inlineImages: [{ mimeType: "image/jpeg", base64Data: col.base64Jpeg }],
+          schema: OMRRecognitionSectionSchema,
+          temperature: 0.05,
+        });
+
+        for (const ans of res.data.answers) {
+          if (ans.questionNumber < col.startQuestion || ans.questionNumber > col.endQuestion) continue;
+          const selectedOptions = [...new Set(ans.selectedOptions)];
+          const status = selectedOptions.length === 0 ? "unanswered" : selectedOptions.length === 1 ? "answered" : "multiple_marked";
+          const needsReview =
+            ans.confidence < 0.85 ||
+            status === "multiple_marked" || ans.status !== status || selectedOptions.length !== ans.selectedOptions.length;
+
+          answerMap.set(ans.questionNumber, {
+            questionNumber: ans.questionNumber,
+            selectedOptions,
+            status,
+            confidence: ans.confidence,
+            needsReview,
+          });
+        }
+      })
+    );
+  }
+
+  // Ensure full 1..180 coverage, flagging any missing rows for review
+  const answers: OMRBubbleAnswer[] = [];
+  let reviewRequiredCount = 0;
+
+  for (let q = 1; q <= 180; q++) {
+    const existing = answerMap.get(q);
+    if (existing) {
+      if (existing.needsReview) reviewRequiredCount += 1;
+      answers.push(existing);
+    } else {
+      reviewRequiredCount += 1;
+      answers.push({
+        questionNumber: q,
+        selectedOptions: [],
+        status: "unanswered",
+        confidence: 0,
+        needsReview: true,
+      });
+    }
+  }
+
+  return { answers, reviewRequiredCount, rejectedPages };
+}
