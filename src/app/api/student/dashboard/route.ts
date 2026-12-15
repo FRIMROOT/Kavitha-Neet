@@ -5,6 +5,7 @@ import { readRecentDocuments } from "@/lib/firebase/recent-documents";
 import { getTodayExamState } from "@/lib/scheduling/exam-lifecycle";
 import { buildDailyStudyPlan } from "@/lib/ai/learning/quiz-and-teacher";
 import { getISTParts } from "@/lib/scheduling/ist-clock";
+import { buildDailyAnswerReport, dailyAnswerWindow, type SavedQuizAttempt } from "@/lib/student/attempt-history";
 import { calculateLevelProgress } from "@/lib/xp/xp-engine";
 import type {
   ExamAttemptRecord,
@@ -146,17 +147,15 @@ async function readDashboard(req: NextRequest) {
         }
     );
 
-  const totalQuestionsAnswered = dailyStats.reduce((acc, d) => acc + (d.questionsAnswered || 0), 0);
+  const reports = buildDailyAnswerReport(quizRecords as SavedQuizAttempt[], ownedAttempts);
+  const totalQuestionsAnswered = [...reports.values()].reduce((acc, day) => acc + day.questionsAnswered, 0);
   const totalStudySeconds = dailyStats.reduce((acc, d) => acc + (d.studySecondsObserved || 0), 0);
-  const todayStats = dailyStats.find((d) => d.dateKey === ist.dateKey);
-  const dailyAccuracy =
-    todayStats && (todayStats.questionsAnswered || 0) > 0
-      ? Math.round(((todayStats.correctAnswers || 0) / todayStats.questionsAnswered!) * 1000) / 10
-      : null;
-
-  const weekSlice = dailyStats.slice(0, 7);
-  const weekQ = weekSlice.reduce((a, b) => a + (b.questionsAnswered || 0), 0);
-  const weekCorrect = weekSlice.reduce((a, b) => a + (b.correctAnswers || 0), 0);
+  const todayStats = reports.get(ist.dateKey);
+  const dailyAccuracy = todayStats?.questionsAnswered ? Math.round(todayStats.correct / todayStats.questionsAnswered * 1000) / 10 : null;
+  const activityWindow = dailyAnswerWindow(reports, ist.dateKey, 35);
+  const weekSlice = activityWindow.slice(-7);
+  const weekQ = weekSlice.reduce((a, b) => a + b.questionsAnswered, 0);
+  const weekCorrect = weekSlice.reduce((a, b) => a + b.correct, 0);
   const weeklyAccuracy = weekQ > 0 ? Math.round((weekCorrect / weekQ) * 1000) / 10 : null;
 
   let studyPlan: StudyPlan;
@@ -224,7 +223,7 @@ async function readDashboard(req: NextRequest) {
         score: e.scoreBreakdown!.totalScore,
         accuracy: e.scoreBreakdown!.accuracyAmongAttempted,
       })),
-    dailyActivity: dailyStats.slice(0, 35).reverse(),
+    dailyActivity: activityWindow.map((day) => ({ ...day, xpEarned: dailyStats.find((stats) => stats.dateKey === day.dateKey)?.xpEarned ?? 0 })),
     quizzes: quizRecords
       .map((d) => d as { completedAt?: string; startedAt?: string })
       .sort((a, b) =>

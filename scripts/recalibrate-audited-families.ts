@@ -1,6 +1,7 @@
 import nextEnv from "@next/env";
 import { getApp } from "firebase-admin/app";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { estimateTrainingLevel, toLegacyDifficulty } from "@/lib/scoring/difficulty-calibration";
 
 const explanations = {
@@ -40,6 +41,7 @@ async function main() {
         reason: explanations[family], validatorVersion: "release_manual_20261207", validatedAt: updatedAt,
       });
     }
+    recordQuestionInventoryChanges(db, tx, current.map((doc) => [doc.data(), { ...doc.data(), estimatedTrainingLevel: level }]));
     return current.length;
   });
   const result = await db.getAll(...live.docs.map((doc) => doc.ref));

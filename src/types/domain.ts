@@ -291,6 +291,7 @@ export interface ExamAttemptRecord {
   assignedQuestionIds?: string[];
   responses: OMRBubbleAnswer[];
   scoreBreakdown?: ScoreBreakdown;
+  questionScores?: Record<number, { outcome: "correct" | "incorrect" | "unanswered" | "multiple_marked"; marks: number }>;
   xpAwarded?: number;
   personalBest?: boolean;
   teachingStatus?: "pending" | "processing" | "completed" | "partial";

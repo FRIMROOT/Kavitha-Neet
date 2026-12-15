@@ -8,6 +8,7 @@ import { generateAndValidateQuestionBatch } from "@/lib/ai/exam/question-factory
 import { buildMergedMistakeRecord, computeChapterMastery } from "@/lib/revision/spaced-repetition";
 import { getISTParts } from "@/lib/scheduling/ist-clock";
 import { scorePracticeAnswers } from "@/lib/scoring/scoring-engine";
+import type { AnswerCounts, SavedQuizAttempt } from "@/lib/student/attempt-history";
 import { chooseAdaptiveTrainingLevel, type PracticeOutcome } from "@/lib/scoring/adaptive-practice";
 import { stageNewConceptEvidence } from "@/lib/scoring/concept-mastery";
 import { QuestionExposure, questionExposureMarker, readQuestionExposure, readReservedQuestionExposure } from "@/lib/questions/question-exposure";
@@ -18,20 +19,13 @@ import type {
   MistakeRecord,
   ProtectedAnswerKey,
   SanitizedQuestion,
+  SubjectName,
   TrainingLevel,
   UserProfile,
 } from "@/types/domain";
 
 type QuizAnswer = { questionId: string; selectedOption: number | null };
-type QuizAttemptForScoring = {
-  studentId: string;
-  mode: string;
-  status: string;
-  questionIds: string[];
-  answers?: QuizAnswer[];
-  summary?: ReturnType<typeof scorePracticeAnswers>;
-  xpAwarded?: number;
-};
+type QuizAttemptForScoring = SavedQuizAttempt & { questionIds: string[] };
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, ["student"]);
@@ -446,10 +440,17 @@ export async function PUT(req: NextRequest) {
   const userRef = db.collection("users").doc(auth.user.uid);
 
   const chapterAgg = new Map<string, { subject: string; chapterName: string; attempted: number; correct: number }>();
+  const bySubject: Partial<Record<SubjectName, AnswerCounts>> = {};
   const wrongAnswers: QuizAnswer[] = [];
   for (const answer of gradedAnswers) {
     const question = qMap.get(answer.questionId)!;
     const isCorrect = answer.selectedOption === keyMap.get(answer.questionId)!.correctOption;
+    const counts = bySubject[question.subject] ??= { correct: 0, incorrect: 0, unanswered: 0 };
+    if (answer.selectedOption === null) {
+      counts.unanswered++;
+      continue;
+    }
+    counts[isCorrect ? "correct" : "incorrect"]++;
     const chapter = chapterAgg.get(question.chapterId) ?? {
       subject: question.subject, chapterName: question.chapterName, attempted: 0, correct: 0,
     };
@@ -509,7 +510,7 @@ export async function PUT(req: NextRequest) {
     } | undefined;
     tx.set(dailyRef, {
       id: dailyRef.id, studentId, dateKey: ist.dateKey,
-      questionsAnswered: (previous?.questionsAnswered ?? 0) + gradedAnswers.length,
+      questionsAnswered: (previous?.questionsAnswered ?? 0) + summary.correct + summary.incorrect,
       correctAnswers: (previous?.correctAnswers ?? 0) + summary.correct,
       studySecondsObserved: (previous?.studySecondsObserved ?? 0) + parsed.data.durationSecondsObserved,
       xpEarned: (previous?.xpEarned ?? 0) + totalXpEarned,
@@ -518,9 +519,13 @@ export async function PUT(req: NextRequest) {
 
     const newTotalXp = ((freshUser.data() as UserProfile).totalXp || 0) + totalXpEarned;
     tx.update(quizRef, {
-      status: "completed", answers: gradedAnswers, summary, xpAwarded: totalXpEarned,
+      status: "completed", answers: gradedAnswers, summary, bySubject, xpAwarded: totalXpEarned,
       durationSecondsObserved: parsed.data.durationSecondsObserved, completedAt: now,
     });
+    tx.set(db.collection("quizGrading").doc(quizRef.id), { keys: Object.fromEntries(gradedAnswers.map(({ questionId }) => {
+      const key = keyMap.get(questionId)!;
+      return [questionId, { questionVersion: key.questionVersion, correctOption: key.correctOption, explanation: key.explanation }];
+    })) });
     tx.set(db.collection("xpEvents").doc(completionXp.id), completionXp);
     tx.set(db.collection("xpEvents").doc(accuracyXp.id), accuracyXp);
     tx.update(userRef, { totalXp: newTotalXp, level: calculateLevelProgress(newTotalXp).level, updatedAt: now });

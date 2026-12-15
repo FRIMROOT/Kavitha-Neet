@@ -6,6 +6,7 @@ import { callCoreExamAI } from "@/lib/ai/clients/exam-client";
 import { hasAnswerLeakage, hasConsistentExplanationAndKey, verifyFourDistinctOptions } from "@/lib/ai/exam/question-factory";
 import { validateDiagramSpec } from "@/lib/diagrams/diagram-validator";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { estimateTrainingLevel } from "@/lib/scoring/difficulty-calibration";
 import { LegacyQuestionCalibrationSchema } from "@/schemas/ai-schemas";
 import type { ProtectedAnswerKey, SanitizedQuestion } from "@/types/domain";
@@ -91,6 +92,7 @@ export async function calibrateLegacyQuestions(chapterId: string, limit: number)
       });
       if (!estimated || !topic) return false;
       tx.update(doc.ref, { topicId: topic.id, estimatedTrainingLevel: estimated, updatedAt: checkedAt });
+      recordQuestionInventoryChanges(db, tx, [[current, { ...current, topicId: topic.id, estimatedTrainingLevel: estimated }]]);
       return true;
     });
     if (changed) calibrated += 1;

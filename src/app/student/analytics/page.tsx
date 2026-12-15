@@ -1,171 +1,116 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  PolarAngleAxis,
-  PolarGrid,
-  Radar,
-  RadarChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAuth } from "@/components/layout/auth-provider";
 import { useAuthFetch } from "@/hooks/use-auth-fetch";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { BentoSkeleton, PageHeader } from "@/components/ui/page-primitives";
+import { Button } from "@/components/ui/button";
+import type { AnswerCounts, DailyAnswerReport } from "@/lib/student/attempt-history";
+import type { ExamPaperMode, SubjectName } from "@/types/domain";
 
 interface AnalyticsPayload {
-  subjectMastery: Record<string, { attempted: number; correct: number; masteryPercent: number }>;
-  recentExamScores: Array<{ date: string; score: number; accuracy: number }>;
-  dailyActivity: Array<{ dateKey: string; questionsAnswered?: number; xpEarned?: number }>;
-  weakChapters: Array<{ chapterName: string; subject: string; masteryPercent: number }>;
+  days: DailyAnswerReport[];
+  subjects: Array<AnswerCounts & { subject: SubjectName; attempted: number; accuracy: number | null }>;
+  mocks: Array<{ date: string; score: number; paperMode: ExamPaperMode | null }>;
+  unclassifiedQuizzes: number;
+  weakChapters: Array<{ chapterName: string; subject: SubjectName; masteryPercent: number }>;
 }
 
+const graphAxis = { fontSize: 11, fill: "currentColor" };
+const shortDate = (date: string) => date.slice(5);
+
 export default function StudentAnalyticsPage() {
-  const router = useRouter();
-  const { profile, loading: authLoading } = useAuth();
-  const authFetch = useAuthFetch();
+  const { profile, loading } = useAuth();
+  const load = useAuthFetch();
   const [data, setData] = useState<AnalyticsPayload | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [daysShown, setDaysShown] = useState(14);
 
   useEffect(() => {
-    if (!authLoading && !profile) router.replace("/login");
-    if (profile) {
-      void authFetch<AnalyticsPayload>("/api/student/dashboard").then(setData).catch(() => {});
-    }
-  }, [authLoading, profile, router, authFetch]);
+    if (!profile) return;
+    const controller = new AbortController();
+    void load<AnalyticsPayload>("/api/student/analytics", { signal: controller.signal }).then((payload) => {
+      if (!controller.signal.aborted) setData(payload);
+    }).catch((error: Error) => { if (!controller.signal.aborted) setError(error.message); });
+    return () => controller.abort();
+  }, [load, profile, retry]);
 
-  const radarData = data
-    ? Object.entries(data.subjectMastery).map(([subject, stat]) => ({
-        subject,
-        mastery: stat.masteryPercent,
-      }))
-    : [];
+  const days = data?.days.slice(-daysShown) ?? [];
+  const today = days.at(-1);
+  const measured = (data?.subjects ?? []).filter((row) => row.accuracy !== null).sort((a, b) => b.accuracy! - a.accuracy!);
+  const best = measured[0];
+  const weakest = measured.at(-1);
+  const canRank = Boolean(best && weakest && best.accuracy !== weakest.accuracy);
+  const equalAccuracy = measured.length > 1 && !canRank;
 
-  return (
-    <AppShell roleOverride="student">
-      <div className="space-y-6">
-        <div>
-          <Badge variant="default">Real Performance Telemetry</Badge>
-          <h1 className="font-heading text-3xl font-bold mt-2">Analytics & Mastery</h1>
-          <p className="text-sm text-muted mt-1">
-            All metrics reflect observed examinations, quizzes, and study activity—no synthetic rank predictions.
-          </p>
+  return <AppShell roleOverride="student"><div className="space-y-5">
+    <PageHeader title="Analytics & Daily Report" description="Track answered questions, mistakes, and subject performance across saved quizzes and full mocks." />
+    <div className="flex flex-wrap gap-4 text-sm font-semibold text-primary">
+      <Link href="/student/history?kind=quiz" className="underline">Quiz history</Link>
+      <Link href="/student/history?kind=exam" className="underline">Full NEET test history</Link>
+    </div>
+    {!loading && !profile ? <Link href="/login" className="underline">Sign in to view your report</Link>
+      : error ? <Card className="space-y-3 p-4"><p role="alert">{error}</p><Button onClick={() => { setError(""); setRetry(retry + 1); }}>Retry</Button></Card>
+      : !data ? <BentoSkeleton rows={2} /> : <>
+        <Card>
+          <CardHeader className="flex flex-wrap justify-between gap-3 sm:flex-row">
+            <div><CardTitle>Daily question report</CardTitle><CardDescription>{today?.questionsAnswered ?? 0} answered today · {today?.correct ?? 0} correct · {today?.incorrect ?? 0} wrong · {today?.unanswered ?? 0} blank</CardDescription></div>
+            <label className="self-start text-sm">Date range <select className="rounded-lg border border-border bg-card p-2" value={daysShown} onChange={(e) => setDaysShown(Number(e.target.value))}>
+              <option value={7}>7 days</option><option value={14}>14 days</option><option value={35}>35 days</option>
+            </select></label>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <table className="w-full min-w-[36rem] text-left text-sm tabular-nums">
+              <thead><tr>{["Date (IST)", "Quiz answered", "Mock answered", "Total answered", "Correct", "Mistakes", "Blank"].map((label) => <th key={label} scope="col" className="pb-2 pr-3">{label}</th>)}</tr></thead>
+              <tbody>{[...days].reverse().map((day) => <tr key={day.dateKey} className="border-t border-border">
+                <th scope="row" className="py-2 pr-3">{day.dateKey}</th><td>{day.quizAnswered}</td><td>{day.examAnswered}</td><td className="font-semibold">{day.questionsAnswered}</td><td>{day.correct}</td><td>{day.incorrect}</td><td>{day.unanswered}</td>
+              </tr>)}</tbody>
+            </table>
+            <p className="mt-3 text-xs text-muted">Includes scored results only. Quizzes count on the submission date and mocks on the test date.</p>
+          </CardContent>
+        </Card>
+        <div className="grid gap-5 xl:grid-cols-2">
+          <Card><CardHeader><CardTitle>Questions answered per day</CardTitle></CardHeader><CardContent className="min-w-0 h-64">
+            <ResponsiveContainer width="100%" height="100%"><LineChart data={days}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.2} /><XAxis dataKey="dateKey" tickFormatter={shortDate} tick={graphAxis} /><YAxis allowDecimals={false} tick={graphAxis} width={36} /><Tooltip />
+              <Line type="linear" dataKey="questionsAnswered" name="Answered" stroke="#8b5cf6" strokeWidth={2.5} dot={false} />
+            </LineChart></ResponsiveContainer>
+          </CardContent></Card>
+          <Card><CardHeader><CardTitle>Correct answers vs mistakes</CardTitle></CardHeader><CardContent className="min-w-0 h-64">
+            <ResponsiveContainer width="100%" height="100%"><BarChart data={days}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.2} /><XAxis dataKey="dateKey" tickFormatter={shortDate} tick={graphAxis} /><YAxis allowDecimals={false} tick={graphAxis} width={36} /><Tooltip /><Legend />
+              <Bar dataKey="correct" name="Correct" fill="#13876c" /><Bar dataKey="incorrect" name="Mistakes" fill="#df716d" />
+            </BarChart></ResponsiveContainer>
+          </CardContent></Card>
         </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-7">
-            <CardHeader>
-              <CardTitle>Score & Accuracy Trend</CardTitle>
-              <CardDescription>Full 720-mark mock examination history</CardDescription>
-            </CardHeader>
-            <CardContent className="h-64">
-              {data?.recentExamScores.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={data.recentExamScores}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 720]} tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="score" stroke="#6C44D9" strokeWidth={2.5} />
-                  </LineChart>
-                </ResponsiveContainer>
-              ) : (
-                <p className="text-sm text-muted text-center py-20">
-                  No completed mock examinations recorded yet.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-5">
-            <CardHeader>
-              <CardTitle>Subject Mastery Radar</CardTitle>
-              <CardDescription>Physics • Chemistry • Botany • Zoology</CardDescription>
-            </CardHeader>
-            <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={radarData}>
-                  <PolarGrid />
-                  <PolarAngleAxis dataKey="subject" tick={{ fontSize: 12 }} />
-                  <Radar dataKey="mastery" stroke="#6C44D9" fill="#9671F6" fillOpacity={0.45} />
-                  <Tooltip />
-                </RadarChart>
-              </ResponsiveContainer>
-            </CardContent>
-          </Card>
+        <Card><CardHeader><CardTitle>Overall subject performance</CardTitle>
+          <CardDescription>{canRank ? `Strongest so far: ${best.subject}. Needs the most practice: ${weakest!.subject}.` : equalAccuracy ? "Subjects with scored answers currently have the same accuracy." : "Answer questions in more subjects to compare performance."}</CardDescription>
+        </CardHeader><CardContent className="overflow-x-auto">
+          <table className="min-w-[29rem] w-full text-left text-sm tabular-nums">
+            <thead><tr>{["Subject", "Answered", "Correct", "Mistakes", "Blank", "Accuracy"].map((label) => <th key={label} scope="col" className="pr-4 pb-2">{label}</th>)}</tr></thead>
+            <tbody>{data.subjects.map((item) => <tr key={item.subject} className="border-t border-border">
+              <th scope="row" className="py-2">{item.subject}</th><td>{item.attempted}</td><td>{item.correct}</td><td>{item.incorrect}</td><td>{item.unanswered}</td><td>{item.accuracy === null ? "No answers" : `${item.accuracy.toFixed(1)}%`}</td>
+            </tr>)}</tbody>
+          </table>
+          {data.unclassifiedQuizzes > 0 && <p className="mt-3 text-xs text-muted">{data.unclassifiedQuizzes} older mixed {data.unclassifiedQuizzes === 1 ? "quiz has" : "quizzes have"} no reliable subject breakdown. Their totals still appear in the daily report.</p>}
+        </CardContent></Card>
+        <div className="grid gap-5 xl:grid-cols-2">
+          <Card><CardHeader><CardTitle>Full mock scores</CardTitle><CardDescription>Recent completed tests · out of 720</CardDescription></CardHeader><CardContent className="min-w-0 h-64">
+            {data.mocks.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={data.mocks}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.2} /><XAxis dataKey="date" tickFormatter={shortDate} tick={graphAxis} /><YAxis domain={[(min: number) => Math.min(0, min), 720]} tick={graphAxis} /><ReferenceLine y={0} stroke="currentColor" opacity={0.3} /><Tooltip />
+              <Bar dataKey="score" name="Marks" fill="#8b5cf6" />
+            </BarChart></ResponsiveContainer> : <p className="text-sm text-muted">No scored full mocks yet.</p>}
+          </CardContent></Card>
+          <Card><CardHeader><CardTitle>Chapters to revisit</CardTitle></CardHeader><CardContent>
+            {data.weakChapters.length ? <ul className="divide-y divide-border text-sm">{data.weakChapters.map((chapter) => <li key={`${chapter.subject}:${chapter.chapterName}`} className="flex justify-between gap-3 py-2"><span>{chapter.chapterName} <span className="text-muted">{chapter.subject}</span></span><span>{chapter.masteryPercent}%</span></li>)}</ul>
+              : <p className="text-sm text-muted">No chapter mastery recorded yet.</p>}
+          </CardContent></Card>
         </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <Card className="lg:col-span-6">
-            <CardHeader>
-              <CardTitle>35-Day Study Activity Heatmap</CardTitle>
-              <CardDescription>Questions solved per day</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {data?.dailyActivity.length ? (
-                <div className="grid grid-cols-7 gap-2">
-                  {data.dailyActivity.map((d) => {
-                    const count = d.questionsAnswered || 0;
-                    const intensity =
-                      count >= 120
-                        ? "bg-[#4B2E83] text-white"
-                        : count >= 40
-                          ? "bg-[#6C44D9] text-white"
-                          : count > 0
-                            ? "bg-[#BCA6FF] text-[#25183E]"
-                            : "bg-secondary/40 text-muted";
-                    return (
-                      <div
-                        key={d.dateKey}
-                        title={`${d.dateKey}: ${count} Qs, ${d.xpEarned || 0} XP`}
-                        className={`rounded-lg p-2 text-center text-[10px] font-mono-tabular ${intensity}`}
-                      >
-                        <div>{d.dateKey.slice(5)}</div>
-                        <div className="font-bold">{count}</div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-sm text-muted text-center py-8">No daily activity logged yet.</p>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-6">
-            <CardHeader>
-              <CardTitle>Lowest Mastery Chapters</CardTitle>
-              <CardDescription>Sorted by observed accuracy percentage</CardDescription>
-            </CardHeader>
-            <CardContent className="h-64">
-              {data?.weakChapters.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.weakChapters} layout="vertical">
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11 }} />
-                    <YAxis dataKey="chapterName" type="category" width={140} tick={{ fontSize: 10 }} />
-                    <Tooltip />
-                    <Bar dataKey="masteryPercent" fill="#9671F6" radius={[0, 8, 8, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <p className="text-sm text-muted text-center py-20">
-                  Attempt practice tests or mock exams to unlock chapter mastery insights.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-    </AppShell>
-  );
+      </>}
+  </div></AppShell>;
 }

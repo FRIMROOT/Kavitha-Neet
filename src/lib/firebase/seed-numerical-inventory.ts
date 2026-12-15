@@ -1,5 +1,6 @@
 import { createNumericalInventory } from "@/lib/ai/exam/numerical-templates";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 
 export async function seedNumericalInventory() {
   const records = createNumericalInventory(new Date().toISOString());
@@ -14,6 +15,8 @@ export async function seedNumericalInventory() {
       transaction.set(db.collection("questionAnswerKeys").doc(record.question.id), record.key);
       inserted += 1;
     }
+    recordQuestionInventoryChanges(db, transaction, records.flatMap(({ question }, index) =>
+      existing[index].exists ? [] : [[undefined, question]]));
     return inserted;
   });
 }

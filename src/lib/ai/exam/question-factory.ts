@@ -4,6 +4,7 @@ import { NEET_SYLLABUS } from "@/config/syllabus";
 import { OFFICIAL_SCOPE_NOTES, OFFICIAL_TOPICS } from "@/config/syllabus-2026";
 import { findScopeExclusion } from "@/config/syllabus-2026/scope";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { readQuestionInventory, recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { callCoreExamAI } from "@/lib/ai/clients/exam-client";
 import { callLearningAI } from "@/lib/ai/clients/learning-client";
 import { PROMPT_VERSIONS } from "@/lib/ai/shared/prompt-versions";
@@ -350,6 +351,7 @@ export async function generateAndValidateQuestionBatch(params: {
   const now = new Date().toISOString();
   const batch = db.batch();
   const acceptedIds: string[] = [];
+  const publishedQuestions: SanitizedQuestion[] = [];
   let rejected = preRejected;
 
   for (const c of candidates) {
@@ -426,7 +428,7 @@ export async function generateAndValidateQuestionBatch(params: {
       updatedAt: now,
     };
 
-    batch.set(db.collection("questions").doc(c.tempId), questionDoc);
+    batch.create(db.collection("questions").doc(c.tempId), questionDoc);
     batch.set(db.collection("questionValidationRuns").doc(`${c.tempId}_v1`), {
       questionId: c.tempId,
       passed,
@@ -458,10 +460,14 @@ export async function generateAndValidateQuestionBatch(params: {
       };
       batch.set(db.collection("questionAnswerKeys").doc(c.tempId), answerKeyDoc);
       acceptedIds.push(c.tempId);
+      publishedQuestions.push(questionDoc);
     }
   }
 
-  if (!params.preview && (!params.publishAcceptedOnly || acceptedIds.length > 0)) await batch.commit();
+  if (!params.preview && (!params.publishAcceptedOnly || acceptedIds.length > 0)) {
+    recordQuestionInventoryChanges(db, batch, publishedQuestions.map((question) => [undefined, question]));
+    await batch.commit();
+  }
 
   return {
     generated: genRes.data.questions.length,
@@ -482,36 +488,21 @@ export async function auditQuestionInventory(): Promise<{
   understockedChapters: SyllabusChapter[];
   topicInventory: Array<{ chapterId: string; topicId: string; count: number }>;
 }> {
-  const db = getAdminDb();
-  const snap = await db
-    .collection("questions")
-    .where("validationStatus", "==", "auto_accepted")
-    .select("subject", "chapterId", "topicId", "estimatedTrainingLevel")
-    .get();
-
+  const inventory = await readQuestionInventory(getAdminDb());
   const bySubject: Record<SubjectName, number> = {
-    Physics: 0,
-    Chemistry: 0,
-    Botany: 0,
-    Zoology: 0,
+    Physics: inventory.subjectCounts.Physics ?? 0,
+    Chemistry: inventory.subjectCounts.Chemistry ?? 0,
+    Botany: inventory.subjectCounts.Botany ?? 0,
+    Zoology: inventory.subjectCounts.Zoology ?? 0,
   };
-  const byChapter = new Map<string, number>();
   const subjectByChapter = new Map(NEET_SYLLABUS.map((chapter) => [chapter.id, chapter.subject]));
-  const topics = new Map(OFFICIAL_TOPICS.map((topic) => [topic.id, { chapterId: topic.chapterId, topicId: topic.id, count: 0 }]));
-
-  for (const doc of snap.docs) {
-    const d = doc.data() as Pick<SanitizedQuestion, "subject" | "chapterId" | "topicId" | "estimatedTrainingLevel">;
-    if (bySubject[d.subject] !== undefined) bySubject[d.subject] += 1;
-    byChapter.set(d.chapterId, (byChapter.get(d.chapterId) ?? 0) + 1);
-    const topic = d.topicId ? topics.get(d.topicId) : undefined;
-    if (topic && topic.chapterId === d.chapterId && subjectByChapter.get(d.chapterId) === d.subject && d.estimatedTrainingLevel) topic.count += 1;
-  }
-
-  const understockedChapters = NEET_SYLLABUS.filter((c) => (byChapter.get(c.id) ?? 0) < 25).sort(
-    (a, b) => (byChapter.get(a.id) ?? 0) - (byChapter.get(b.id) ?? 0)
+  const understockedChapters = NEET_SYLLABUS.filter((c) => (inventory.chapterCounts[c.id] ?? 0) < 25).sort(
+    (a, b) => (inventory.chapterCounts[a.id] ?? 0) - (inventory.chapterCounts[b.id] ?? 0)
   );
 
-  const topicInventory = [...topics.values()].sort((a, b) => {
+  const topicInventory = OFFICIAL_TOPICS.map(({ id, chapterId }) => ({
+    chapterId, topicId: id, count: inventory.trainingTopicCounts[id] ?? 0,
+  })).sort((a, b) => {
     const aSubject = subjectByChapter.get(a.chapterId);
     const bSubject = subjectByChapter.get(b.chapterId);
     return a.count - b.count || (aSubject && bSubject ? bySubject[aSubject] - bySubject[bSubject] : 0);
@@ -519,7 +510,7 @@ export async function auditQuestionInventory(): Promise<{
 
   return {
     topicInventory,
-    totalAccepted: snap.size,
+    totalAccepted: inventory.totalAccepted,
     bySubject,
     understockedChapters,
   };

@@ -57,6 +57,7 @@ const STUDENT_NAV: NavItem[] = [
   { label: "Revision", href: "/student/revision", icon: Sparkles, group: "AI & Review" },
   { label: "Flashcards", href: "/student/flashcards", icon: Layers, group: "AI & Review" },
   { label: "Analytics", href: "/student/analytics", icon: BarChart3, group: "Progress" },
+  { label: "Test History", href: "/student/history", icon: FileText, group: "Progress" },
   { label: "Scoreboard", href: "/student/scoreboard", icon: Trophy, group: "Progress" },
   { label: "Goals", href: "/student/goals", icon: Target, group: "Progress" },
   { label: "Achievements", href: "/student/achievements", icon: Award, group: "Progress" },

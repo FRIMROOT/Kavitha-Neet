@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, Clock, Play, Sparkles, Zap } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
@@ -139,6 +140,7 @@ function QuizzesContent() {
           title="Daily Quiz & Practice Tests"
           description="Take a short practice set, check what you understood, and review your mistakes when you’re ready."
         />
+        <Link href="/student/history?kind=quiz" className="inline-block text-sm font-semibold text-primary underline">Quiz history</Link>
 
         {error && (
           <div className="rounded-[18px] border border-error/40 bg-error/10 px-4 py-3 text-sm text-error flex items-center gap-2">

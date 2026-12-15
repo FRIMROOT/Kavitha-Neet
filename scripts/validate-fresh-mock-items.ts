@@ -8,6 +8,7 @@ import { OFFICIAL_SCOPE_NOTES, OFFICIAL_TOPICS } from "@/config/syllabus-2026";
 import { callCoreExamAI } from "@/lib/ai/clients/exam-client";
 import { getAdminDb, isFirebaseAdminConfigured } from "@/lib/firebase/admin";
 import { QuestionExposure, readQuestionExposure, unusedQuestions } from "@/lib/questions/question-exposure";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { addDaysToDateKey, getISTParts } from "@/lib/scheduling/ist-clock";
 import { prepareExamForDate } from "@/lib/scheduling/prepare-tomorrow-exam";
 import { selectTrainingQuestions, TRAINING_QUOTAS } from "@/lib/scheduling/training-blueprint";
@@ -135,9 +136,11 @@ async function main() {
         explanation: verdict.reasoningSummary, optionExplanations: verdict.optionExplanations, validatorModel: result.model,
         validatorVersion: REVIEW_VERSION, validatedAt: new Date().toISOString(), deterministicCheckPassed: true,
       };
-      batch.create(db.collection("questions").doc(question.id), {
+      const published = {
         ...question, estimatedTrainingLevel: level, difficulty: toLegacyDifficulty(level),
-      });
+      };
+      batch.create(db.collection("questions").doc(question.id), published);
+      recordQuestionInventoryChanges(db, batch, [[undefined, published]]);
       batch.create(db.collection("questionAnswerKeys").doc(question.id), keyDoc);
       batch.create(db.collection("questionValidationRuns").doc(question.id + "_v1"), {
         questionId: question.id, passed: true, generatorOption: key, validatorOption: verdict.derivedOption,

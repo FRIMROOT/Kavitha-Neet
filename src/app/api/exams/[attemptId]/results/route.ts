@@ -3,6 +3,7 @@ import { getExamPaperMode } from "@/lib/scheduling/training-blueprint";
 import { authenticateRequest, resolveAuthorizedStudentId } from "@/lib/firebase/auth-guard";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { buildExplanationCacheKey } from "@/lib/ai/exam/wrong-answer-teacher";
+import { scoreExamDeterministic } from "@/lib/scoring/scoring-engine";
 import type {
   ExamAttemptRecord,
   ExamRecord,
@@ -32,7 +33,7 @@ export async function GET(
   }
 
   // Strictly block answer key exposure until attempt is completed!
-  if (attempt.status !== "completed") {
+  if (attempt.status !== "completed" || !attempt.scoreBreakdown) {
     return NextResponse.json(
       { error: "Answer keys and results are locked until OMR evaluation is completed." },
       { status: 403 }
@@ -45,13 +46,20 @@ export async function GET(
     db.collection("userSettings").doc(attempt.studentId).get(),
   ]);
 
-  const exam = examSnap.data() as ExamRecord;
-  const keys = (keySnap.data() as { keys: Record<string, ProtectedAnswerKey> }).keys;
+  const exam = examSnap.data() as ExamRecord | undefined;
+  const keys = (keySnap.data() as { keys: Record<string, ProtectedAnswerKey> } | undefined)?.keys;
+  if (!exam || !keys || exam.questions.some((question) => !keys[question.id])) {
+    return NextResponse.json({ error: "The saved paper or answer key is unavailable." }, { status: 409 });
+  }
+  const scores = attempt.questionScores ?? Object.fromEntries(scoreExamDeterministic({
+    questions: exam.questions, answerKeys: new Map(Object.entries(keys)), responses: attempt.responses ?? [],
+    gradedAt: attempt.scoreBreakdown.gradedAt,
+  }).outcomes.map(({ questionNumber, outcome, marksDelta }) => [questionNumber, { outcome, marks: marksDelta }]));
   const language =
     (settingsSnap.data() as { teachingLanguage?: TeachingLanguage } | undefined)
       ?.teachingLanguage ?? "en";
 
-  const responseMap = new Map(attempt.responses.map((r) => [r.questionNumber, r]));
+  const responseMap = new Map((attempt.responses ?? []).map((r) => [r.questionNumber, r]));
 
   // Gather cached AI wrong-answer teachings
   const teachings: Record<string, WrongAnswerTeaching> = {};
@@ -84,12 +92,14 @@ export async function GET(
     const key = keys[q.id];
     const selectedOptions = resp?.selectedOptions ?? [];
     const selectedOpt = selectedOptions.length === 1 ? selectedOptions[0] : null;
-    const isCorrect = selectedOpt !== null && selectedOpt === key?.correctOption;
+    const score = scores[q.questionNumber];
+    const isCorrect = score.outcome === "correct";
     const teachingCacheKey = buildExplanationCacheKey(q.id, q.version, selectedOpt, language);
     return {
       question: q,
       selectedOptions,
-      status: resp?.status ?? "unanswered",
+      status: score.outcome,
+      marks: score.marks,
       correctOption: key?.correctOption,
       explanation: key?.explanation,
       optionExplanations: key?.optionExplanations,
@@ -104,7 +114,7 @@ export async function GET(
     attempt,
     examMeta: {
       id: exam.id,
-      assignedDate: exam.assignedDate,
+      assignedDate: attempt.assignedDate,
       bookletCode: exam.bookletCode,
       paperMode: getExamPaperMode(exam),
     },

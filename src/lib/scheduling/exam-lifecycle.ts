@@ -435,6 +435,7 @@ export async function finalizeAndScoreExamAttempt(params: {
       status: "completed",
       responses: params.confirmedAnswers,
       scoreBreakdown: breakdown,
+      questionScores: Object.fromEntries(outcomes.map(({ questionNumber, outcome, marksDelta }) => [questionNumber, { outcome, marks: marksDelta }])),
       xpAwarded,
       personalBest: isPersonalBest,
       teachingStatus: outcomes.every((outcome) => outcome.outcome === "correct") ? "completed" : "partial",

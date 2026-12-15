@@ -4,6 +4,8 @@ import { getTodayExamState } from "@/lib/scheduling/exam-lifecycle";
 import { resolveAuthoritativeExamStatus } from "@/lib/scheduling/ist-clock";
 import { readMobileExamPreparation } from "@/lib/scheduling/mobile-exam-preparation";
 import { getExamPaperMode } from "@/lib/scheduling/training-blueprint";
+import { getAdminDb } from "@/lib/firebase/admin";
+import type { ExamAttemptRecord } from "@/types/domain";
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,7 +29,18 @@ async function readTodayExam(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized student scope." }, { status: 403 });
   }
 
-  const state = await getTodayExamState(studentId, { includePendingUploads: req.nextUrl.searchParams.get("view") === "omr" });
+  const omrView = req.nextUrl.searchParams.get("view") === "omr";
+  const attemptId = req.nextUrl.searchParams.get("attemptId");
+  if (omrView && attemptId) {
+    if (!/^(?!__.*__$)[\w-]{1,150}$/.test(attemptId)) return NextResponse.json({ error: "Exam attempt not found." }, { status: 404 });
+    const snapshot = await getAdminDb().collection("examAttempts").doc(attemptId).get();
+    const attempt = snapshot.data() as ExamAttemptRecord | undefined;
+    if (attempt?.studentId !== studentId) return NextResponse.json({ error: "Exam attempt not found." }, { status: 404 });
+    const timing = resolveAuthoritativeExamStatus({ currentStatus: attempt.status, startedAt: attempt.startedAt, mainDeadline: attempt.mainDeadline, finalDeadline: attempt.finalDeadline });
+    return NextResponse.json({ attempt: { ...attempt, id: snapshot.id, status: timing.status } });
+  }
+
+  const state = await getTodayExamState(studentId, { includePendingUploads: omrView });
   const preparation = state.exam || state.attempt ? null : await readMobileExamPreparation(state.dateKey);
 
   const canViewPaper =

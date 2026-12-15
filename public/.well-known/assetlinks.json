@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.frimroot.kavithaneet",
+      "sha256_cert_fingerprints": [
+        "43:31:FE:1A:B8:41:7F:47:44:07:69:5D:B7:B7:E5:BF:23:9E:F6:5E:7A:90:C1:BC:B6:B1:84:DA:F1:D3:4F:95"
+      ]
+    }
+  }
+]

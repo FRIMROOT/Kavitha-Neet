@@ -72,6 +72,8 @@ service cloud.firestore {
     // STRICTLY SERVER-ONLY: Answer Keys, Internal Validation, Provenance, AI Jobs
     match /questionAnswerKeys/{id} { allow read, write: if false; }
     match /examAnswerKeys/{id} { allow read, write: if false; }
+    match /quizGrading/{id} { allow read, write: if false; }
+    match /studentReminders/{id} { allow read, write: if false; }
     match /questionVersions/{id} { allow read, write: if false; }
     match /sourceDocuments/{id} { allow read, write: if false; }
     match /questionValidationRuns/{id} { allow read, write: if false; }

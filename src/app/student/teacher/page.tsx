@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   BookOpenText,
+  Camera,
   ImagePlus,
   Loader2,
   Mic,
@@ -696,12 +697,25 @@ function AITeacherContent() {
           )}
 
           <div className="flex items-center gap-2">
-            <label className="cursor-pointer p-2.5 rounded-[12px] border border-border hover:bg-secondary/40 text-muted hover:text-foreground">
-              <ImagePlus className="h-4 w-4" />
+            <label className="cursor-pointer p-2.5 rounded-[12px] border border-border hover:bg-secondary/40 text-muted hover:text-foreground focus-within:outline-2 focus-within:outline-primary" title="Take photo">
+              <Camera className="h-4 w-4" />
               <input
+                aria-label="Take photo"
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
-                className="hidden"
+                capture="environment"
+                className="sr-only"
+                disabled={sending || connecting}
+                onChange={(e) => handleImagePick(e.target.files?.[0] ?? null)}
+              />
+            </label>
+            <label className="cursor-pointer p-2.5 rounded-[12px] border border-border hover:bg-secondary/40 text-muted hover:text-foreground focus-within:outline-2 focus-within:outline-primary" title="Choose photo">
+              <ImagePlus className="h-4 w-4" />
+              <input
+                aria-label="Choose photo"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
                 disabled={sending || connecting}
                 onChange={(e) => handleImagePick(e.target.files?.[0] ?? null)}
               />

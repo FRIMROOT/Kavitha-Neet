@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { QuestionExposure } from "@/lib/questions/question-exposure";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { toLegacyDifficulty } from "@/lib/scoring/difficulty-calibration";
 import type { ProtectedAnswerKey, SanitizedQuestion } from "@/types/domain";
 import { assessAuthoredVerdict, reviewAuthoredCandidates, REVIEW_VERSION, type Candidate } from "./authored-drafts";
@@ -47,6 +48,7 @@ export async function resumeAuthoredReviewQueue() {
       let rejected = 0;
       let duplicates = 0;
       let retried = 0;
+      const published: SanitizedQuestion[] = [];
       for (const [index, candidate] of items.entries()) {
         const { question, key } = candidate;
         const ref = due[index].ref;
@@ -82,8 +84,10 @@ export async function resumeAuthoredReviewQueue() {
         });
         tx.update(ref, { status: "accepted", eligibleAt: 0, attempts, evaluatedAt });
         exposure.add(question);
+        published.push({ ...question, estimatedTrainingLevel: level });
         accepted++;
       }
+      recordQuestionInventoryChanges(db, tx, published.map((question) => [undefined, question]));
       return { submitted: due.length, accepted, rejected, duplicates, retried, requests: result.requests,
         inputTokens: result.inputTokens, outputTokens: result.outputTokens, thinkingTokens: result.thinkingTokens };
     });

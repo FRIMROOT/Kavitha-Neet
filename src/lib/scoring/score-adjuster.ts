@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { scoreExamDeterministic } from "@/lib/scoring/scoring-engine";
 import type { ExamAttemptRecord, ExamRecord, ProtectedAnswerKey } from "@/types/domain";
 
@@ -20,12 +21,19 @@ export async function resolveFaultyQuestionAndAdjustScores(params: {
 }): Promise<{ adjustedAttemptsCount: number }> {
   const db = getAdminDb();
   const now = new Date().toISOString();
+  const updateQuestion = (validationStatus: "auto_accepted" | "retired", correctedOption?: 1 | 2 | 3 | 4) =>
+    db.runTransaction(async (tx) => {
+      const ref = db.collection("questions").doc(params.questionId);
+      const question = (await tx.get(ref)).data();
+      if (correctedOption) {
+        tx.update(db.collection("questionAnswerKeys").doc(params.questionId), { correctOption: correctedOption, validatedAt: now });
+      }
+      tx.update(ref, { validationStatus, updatedAt: now });
+      recordQuestionInventoryChanges(db, tx, [[question, { ...question, validationStatus }]]);
+    });
 
   if (params.action === "dismiss_valid") {
-    await db.collection("questions").doc(params.questionId).update({
-      validationStatus: "auto_accepted",
-      updatedAt: now,
-    });
+    await updateQuestion("auto_accepted");
     await db.collection("questionReports").doc(params.reportId).update({
       status: "dismissed_valid",
       resolutionNotes: params.notes,
@@ -35,19 +43,9 @@ export async function resolveFaultyQuestionAndAdjustScores(params: {
   }
 
   if (params.action === "retire_grant_bonus_all") {
-    await db.collection("questions").doc(params.questionId).update({
-      validationStatus: "retired",
-      updatedAt: now,
-    });
+    await updateQuestion("retired");
   } else if (params.action === "correct_answer_key" && params.correctedOption) {
-    await db.collection("questionAnswerKeys").doc(params.questionId).update({
-      correctOption: params.correctedOption,
-      validatedAt: now,
-    });
-    await db.collection("questions").doc(params.questionId).update({
-      validationStatus: "auto_accepted",
-      updatedAt: now,
-    });
+    await updateQuestion("auto_accepted", params.correctedOption);
   }
 
   // Scan recent completed attempts containing this question
@@ -95,7 +93,7 @@ export async function resolveFaultyQuestionAndAdjustScores(params: {
       });
     }
 
-    const { breakdown } = scoreExamDeterministic({
+    const { breakdown, outcomes } = scoreExamDeterministic({
       questions: exam.questions,
       answerKeys: effectiveKeys,
       responses: adjustedResponses,
@@ -122,6 +120,7 @@ export async function resolveFaultyQuestionAndAdjustScores(params: {
 
       await attDoc.ref.update({
         scoreBreakdown: breakdown,
+        questionScores: Object.fromEntries(outcomes.map(({ questionNumber, outcome, marksDelta }) => [questionNumber, { outcome, marks: marksDelta }])),
         updatedAt: now,
       });
       adjustedAttemptsCount += 1;

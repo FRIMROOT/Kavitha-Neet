@@ -41,7 +41,7 @@ export const APP_CONFIG = {
 
   skips: {
     weeklyLimit: Number(process.env.WEEKLY_SKIP_LIMIT || 3),
-    sundayMandatory: process.env.SUNDAY_EXAM_MANDATORY !== "false",
+    sundayMandatory: true,
   },
 
   ai: {

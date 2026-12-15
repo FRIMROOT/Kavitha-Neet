@@ -25,7 +25,7 @@
 ## 4. Weekly Skip Rules (`Asia/Kolkata`)
 - **Allowance:** Maximum `3` skips per week (Monday to Sunday).
 - **Reset:** Every Monday at `00:00 IST`. Unused skips never carry over.
-- **Sunday Restriction:** Skipping on Sunday is strictly disabled (`SUNDAY_EXAM_MANDATORY=true`).
+- **Sunday restriction.** Sunday cannot be skipped. The weekly target is two completed Monday–Saturday mocks plus the Sunday mock, counted after OMR scoring. Unfinished requirements carry forward. Extra weekday completions can clear carried mocks. The policy starts in the IST week of December 14, 2026.
 - **Start Lock:** Cannot skip an examination once `startedAt` is set.
 - **Atomic Enforcement:** Consumed via Firestore transaction on `skipRecords/{uid_weekKey}` with idempotency.
 - **Excused Status:** Guardian may mark genuine illness/emergency as `excused` without mutating normal skip allowance rules.

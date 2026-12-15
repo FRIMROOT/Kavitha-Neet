@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/firebase/auth-guard";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { ReportQuestionSchema } from "@/schemas/api-schemas";
 
 export async function POST(req: NextRequest) {
@@ -30,33 +31,29 @@ export async function POST(req: NextRequest) {
   const now = new Date().toISOString();
   const reportId = `rep_${crypto.randomUUID().slice(0, 12)}`;
 
-  const batch = db.batch();
-  batch.set(db.collection("questionReports").doc(reportId), {
-    id: reportId,
-    studentId: auth.user.uid,
-    questionId: parsed.data.questionId,
-    attemptId: parsed.data.attemptId ?? null,
-    reason: parsed.data.reason,
-    details: parsed.data.details,
-    status: "quarantined_for_verification",
-    createdAt: now,
+  await db.runTransaction(async (tx) => {
+    const questionRef = db.collection("questions").doc(parsed.data.questionId);
+    const question = (await tx.get(questionRef)).data();
+    tx.set(db.collection("questionReports").doc(reportId), {
+      id: reportId,
+      studentId: auth.user.uid,
+      questionId: parsed.data.questionId,
+      attemptId: parsed.data.attemptId ?? null,
+      reason: parsed.data.reason,
+      details: parsed.data.details,
+      status: "quarantined_for_verification",
+      createdAt: now,
+    });
+    tx.update(questionRef, { validationStatus: "quarantined", updatedAt: now });
+    recordQuestionInventoryChanges(db, tx, [[question, undefined]]);
+    tx.set(db.collection("systemAlerts").doc(`alert_${reportId}`), {
+      id: `alert_${reportId}`,
+      severity: "warning",
+      category: "question_fault",
+      message: `Question ${parsed.data.questionId} quarantined after student report (${parsed.data.reason}).`,
+      resolved: false,
+      createdAt: now,
+    });
   });
-
-  // Automatically quarantine reported question from future exam selection until verified
-  batch.update(db.collection("questions").doc(parsed.data.questionId), {
-    validationStatus: "quarantined",
-    updatedAt: now,
-  });
-
-  batch.set(db.collection("systemAlerts").doc(`alert_${reportId}`), {
-    id: `alert_${reportId}`,
-    severity: "warning",
-    category: "question_fault",
-    message: `Question ${parsed.data.questionId} quarantined after student report (${parsed.data.reason}).`,
-    resolved: false,
-    createdAt: now,
-  });
-
-  await batch.commit();
   return NextResponse.json({ ok: true, reportId, status: "quarantined" });
 }

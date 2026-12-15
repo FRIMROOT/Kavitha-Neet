@@ -4,6 +4,7 @@ import { getChapterById } from "@/config/syllabus";
 import { OFFICIAL_SYLLABUS, OFFICIAL_TOPICS } from "@/config/syllabus-2026";
 import { findScopeExclusion } from "@/config/syllabus-2026/scope";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import { toLegacyDifficulty } from "@/lib/scoring/difficulty-calibration";
 import { computeQuestionFingerprint } from "@/lib/validation/duplicate-detector";
 import { hasAnswerLeakage, verifyFourDistinctOptions, hasConsistentExplanationAndKey } from "./question-factory";
@@ -126,10 +127,12 @@ export async function writePyqBatch(items: readonly StagedPyq[], publish: boolea
       if (prior.get("status") !== "verified" ||
           prior.get("provenance.fileSha256") !== provenance.fileSha256 ||
           prior.get("question.fingerprint") !== question.fingerprint) return false;
-      tx.create(questions.doc(question.id), prior.get("question"));
+      const publishedQuestion = prior.get("question") as SanitizedQuestion;
+      tx.create(questions.doc(question.id), publishedQuestion);
       tx.create(db.collection("questionAnswerKeys").doc(question.id), prior.get("answer"));
       tx.create(db.collection("questionProvenance").doc(question.id), prior.get("provenance"));
       tx.update(stagingRef, { status: "published" });
+      recordQuestionInventoryChanges(db, tx, [[undefined, publishedQuestion]]);
       return true;
     });
     if (applied) changed += 1;

@@ -2,6 +2,7 @@
 import { Badge } from "@/components/ui/badge";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -26,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { BentoSkeleton, PageHeader } from "@/components/ui/page-primitives";
+import { WeeklyMockSummary } from "@/components/student/weekly-mock-reminder";
 import type { ExamAttemptRecord, ExamPaperQuestion } from "@/types/domain";
 import type { TrainingInventoryGap } from "@/lib/scheduling/training-blueprint";
 
@@ -129,6 +131,7 @@ export default function DailyExaminationPage() {
   }, [authLoading, profile, router, loadState]);
 
   const attempt = data?.attempt;
+  const omrHref = attempt ? `/student/exams/omr?attemptId=${encodeURIComponent(attempt.id)}` : "/student/exams/omr";
   const preparationDate = data && !data.examMeta && !attempt ? data.dateKey : null;
   const autoPreparationDate = useRef<string | null>(null);
 
@@ -174,18 +177,18 @@ export default function DailyExaminationPage() {
         expiredTriggeredRef.current = true;
         void authFetch("/api/exams/today", { signal: AbortSignal.timeout(EXAM_STATUS_TIMEOUT_MS) })
           .catch(() => undefined)
-          .finally(() => router.replace("/student/exams/omr"));
+          .finally(() => router.replace(omrHref));
       }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isActivePaper, attempt?.mainDeadline, attempt?.finalDeadline, authFetch, router]);
+  }, [isActivePaper, attempt?.mainDeadline, attempt?.finalDeadline, authFetch, router, omrHref]);
 
   useEffect(() => {
     if (attempt?.status === "awaiting_omr" || attempt?.status === "review_required") {
-      router.replace("/student/exams/omr");
+      router.replace(omrHref);
     }
-  }, [attempt?.status, router]);
+  }, [attempt?.status, router, omrHref]);
 
   const handleStartExam = async () => {
     try {
@@ -194,6 +197,7 @@ export default function DailyExaminationPage() {
         method: "POST",
         body: JSON.stringify({ examId: data?.examMeta?.id }),
       });
+      window.dispatchEvent(new Event("weekly-mock-updated"));
       await loadState();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Unable to start examination.");
@@ -211,7 +215,8 @@ export default function DailyExaminationPage() {
         method: "POST",
         body: JSON.stringify({ attemptId: attempt.id }),
       });
-      router.push("/student/exams/omr");
+      window.dispatchEvent(new Event("weekly-mock-updated"));
+      router.push(omrHref);
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to finish exam.");
     } finally {
@@ -500,6 +505,8 @@ export default function DailyExaminationPage() {
           title="Daily NEET Examination Hub"
           description="Print the one-page A4 OMR sheet, open the 120-minute booklet with 30 minutes of grace, then upload a photo of your marked sheet."
         />
+        <Link href="/student/history?kind=exam" className="inline-block text-sm font-semibold text-primary underline">Full NEET test history</Link>
+        <WeeklyMockSummary />
 
         {loading ? (
           <div aria-busy="true">
@@ -635,7 +642,7 @@ export default function DailyExaminationPage() {
                 <Button
                   variant="secondary"
                   className="w-full"
-                  onClick={() => router.push("/student/exams/omr")}
+                  onClick={() => router.push(omrHref)}
                 >
                   <Upload className="h-4 w-4" />
                   Go to OMR Upload

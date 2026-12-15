@@ -1,6 +1,7 @@
 import nextEnv from "@next/env";
 import { getApp } from "firebase-admin/app";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
 import type { ExamRecord } from "@/types/domain";
 
 const findings = [
@@ -36,6 +37,7 @@ async function main() {
   const changed = await db.runTransaction(async (tx) => {
     const current = await tx.getAll(...refs);
     const timestamp = new Date().toISOString();
+    const quarantined = [];
     let applied = 0;
     for (const [index, item] of findings.entries()) {
       const question = current[index];
@@ -43,12 +45,14 @@ async function main() {
       if (question.get("validationStatus") === "quarantined") continue;
       if (question.get("validationStatus") !== "auto_accepted") throw new Error(`Question ${item.id} changed after inspection.`);
       tx.update(refs[index], { validationStatus: "quarantined", updatedAt: timestamp });
+      quarantined.push(question.data());
       tx.create(db.collection("questionValidationRuns").doc(`${item.id}_release_audit_20261207`), {
         questionId: item.id, questionVersion: question.get("version"), passed: false, validatorVersion: "release_manual_20261207",
         reason: item.reason, validatedAt: timestamp,
       });
       applied++;
     }
+    recordQuestionInventoryChanges(db, tx, quarantined.map((question) => [question, undefined]));
     for (const paper of papers.docs) {
       const ids = (paper.data() as ExamRecord).questions.map(({ id }) => id);
       const affected = findings.filter(({ id }) => ids.includes(id)).map(({ id }) => id);

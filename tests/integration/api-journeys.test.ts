@@ -7,6 +7,8 @@ import { getChapterById } from "@/config/syllabus";
 import { OFFICIAL_TOPICS } from "@/config/syllabus-2026";
 import { generateAndValidateQuestionBatch } from "@/lib/ai/exam/question-factory";
 import { seedNumericalInventory } from "@/lib/firebase/seed-numerical-inventory";
+import { recordQuestionInventoryChanges } from "@/lib/questions/question-inventory";
+import type { Firestore } from "firebase-admin/firestore";
 
 type DocData = Record<string, unknown>;
 type Store = Map<string, Map<string, DocData>>;
@@ -14,6 +16,23 @@ type Store = Map<string, Map<string, DocData>>;
 const store: Store = new Map();
 let currentMockTokenUid = "stu_1";
 const userClaims = new Map<string, Record<string, unknown>>();
+
+vi.mock("firebase-admin/firestore", () => ({ FieldValue: {
+  increment: (amount: number) => ({ mockIncrement: amount }),
+} }));
+
+function mergeDocument(previous: DocData, patch: DocData): DocData {
+  const result = { ...previous };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const object = value as DocData;
+      const prior = result[key];
+      result[key] = typeof object.mockIncrement === "number" ? Number(prior ?? 0) + object.mockIncrement
+        : mergeDocument(prior && typeof prior === "object" ? prior as DocData : {}, object);
+    } else result[key] = structuredClone(value);
+  }
+  return result;
+}
 
 function getCollectionMap(name: string): Map<string, DocData> {
   let m = store.get(name);
@@ -64,7 +83,7 @@ class MockDocRef {
     const col = getCollectionMap(this.collectionName);
     if (opts?.merge) {
       const prev = col.get(this.id) ?? {};
-      col.set(this.id, { ...structuredClone(prev), ...structuredClone(data) });
+      col.set(this.id, mergeDocument(prev, data));
     } else {
       col.set(this.id, structuredClone(data));
     }
@@ -187,6 +206,12 @@ const mockAdminDb = {
   batch() {
     const ops: Array<() => Promise<void>> = [];
     return {
+      create(ref: MockDocRef, data: DocData) {
+        ops.push(async () => {
+          if ((await ref.get()).exists) throw new Error("Document already exists.");
+          await ref.set(data);
+        });
+      },
       set(ref: MockDocRef, data: DocData, opts?: { merge?: boolean }) {
         ops.push(() => ref.set(data, opts));
       },
@@ -242,6 +267,10 @@ import { POST as examFinishPost } from "@/app/api/exams/finish/route";
 import { POST as omrConfirmPost } from "@/app/api/exams/omr/confirm/route";
 import { GET as examResultsGet } from "@/app/api/exams/[attemptId]/results/route";
 import { POST as quizPost, PUT as quizPut } from "@/app/api/quizzes/route";
+import { GET as quizResultGet } from "@/app/api/quizzes/[attemptId]/results/route";
+import { GET as historyGet } from "@/app/api/student/history/route";
+import { GET as studentAnalyticsGet } from "@/app/api/student/analytics/route";
+import { GET as chaptersGet } from "@/app/api/student/chapters/route";
 import { POST as teacherPost } from "@/app/api/teacher/route";
 import { POST as liveSessionPost, PUT as liveSessionPut } from "@/app/api/teacher/live-session/route";
 import { GET as revisionGet, POST as revisionPost } from "@/app/api/student/revision/route";
@@ -484,6 +513,72 @@ describe("Complete Student & Guardian API Journeys", () => {
     }
   });
 
+  it("reuses a shortage with a published revision, still validates gap drafts, and retries assembly when stock changes", async () => {
+    const date = "2026-12-10";
+    const paperId = seed180QuestionsAndExam(date);
+    const paper = getCollectionMap("exams").get(paperId)!;
+    const revisionId = `${paperId}_revision`;
+    getCollectionMap("exams").delete(paperId);
+    getCollectionMap("exams").set(revisionId, { ...paper, id: revisionId, paperMode: "revision" });
+    const stateId = `mobile_exam_preparation_${date}`;
+    const states = getCollectionMap("automationRuns");
+    const run = async (allowGeneration = false) => {
+      const prior = states.get(stateId);
+      if (prior) states.set(stateId, { ...prior, nextCheckAt: 0 });
+      await prepareMobileExam(date, (await reserveMobileExamPreparation(date)).run!, { allowGeneration });
+    };
+    await run();
+    expect(states.get(stateId)).toMatchObject({ status: "ready", paperMode: "revision", freshInventoryChecks: 1 });
+
+    vi.stubEnv("GEMINI_EXAM_API_KEY", "test-key-for-mocked-fallback");
+    const factory = await import("@/lib/ai/exam/question-factory");
+    const validate = vi.spyOn(factory, "generateAndValidateQuestionBatch").mockResolvedValue({
+      generated: 2, accepted: 0, rejected: 2, duplicatesSkipped: 0, acceptedIds: [],
+      rejectionCounts: { scope: 0, structure: 0, diagram: 0, validation: 2 }, validationFailures: {}, acceptedLevels: {},
+      usage: { requests: 2, inputTokens: 100, outputTokens: 100, thinkingTokens: 0 },
+    });
+    const bankQueries = vi.spyOn(MockQuery.prototype, "get");
+    try {
+      await run(true);
+      expect(bankQueries).not.toHaveBeenCalled();
+      expect(validate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ publishAcceptedOnly: true }));
+      expect(states.get(stateId)).toMatchObject({ status: "ready", paperMode: "revision", freshInventoryChecks: 0, reusedShortage: true });
+      const db = mockAdminDb as unknown as Firestore;
+      const newQuestion = { validationStatus: "auto_accepted", subject: "Physics", chapterId: "phy_12_current_electricity" } as const;
+      const batch = db.batch();
+      batch.create(db.collection("questions").doc("new_validated"), newQuestion);
+      recordQuestionInventoryChanges(db, batch, [[undefined, newQuestion]]);
+      await batch.commit();
+      await run();
+      expect(states.get(stateId)).toMatchObject({ freshInventoryChecks: 1, reusedShortage: false });
+    } finally {
+      bankQueries.mockRestore();
+      validate.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("materializes chapter counts once and uses the saved totals after a question is quarantined", async () => {
+    getCollectionMap("users").set("stu_1", { role: "student" });
+    const chapterId = "phy_12_current_electricity";
+    const topicId = "phy-12-circuits";
+    const question = { chapterId, topicId, subject: "Physics", validationStatus: "auto_accepted" } as const;
+    getCollectionMap("questions").set("inventory_question", question);
+    const first = await (await chaptersGet(makeReq("/api/student/chapters"))).json();
+    expect(first).toMatchObject({ chapterCounts: { [chapterId]: 1 }, topicCounts: { [topicId]: 1 } });
+    const db = mockAdminDb as unknown as Firestore;
+    const batch = db.batch();
+    batch.update(db.collection("questions").doc("inventory_question"), { validationStatus: "quarantined" });
+    recordQuestionInventoryChanges(db, batch, [[question, undefined]]);
+    await batch.commit();
+    const queries = vi.spyOn(MockQuery.prototype, "get");
+    try {
+      const second = await (await chaptersGet(makeReq("/api/student/chapters"))).json();
+      expect(second).toMatchObject({ chapterCounts: { [chapterId]: 0 }, topicCounts: { [topicId]: 0 } });
+      expect(queries).toHaveBeenCalledTimes(2);
+    } finally { queries.mockRestore(); }
+  });
+
   it("allows assigned questions only in a labelled same-day revision and still rejects duplicates within that paper", async () => {
     const student = "stu_1";
     getCollectionMap("users").set(student, { uid: student, role: "student", totalXp: 0, targetScore: 650 });
@@ -712,7 +807,19 @@ describe("Complete Student & Guardian API Journeys", () => {
     expect(retry.status).toBe(200);
     expect(await retry.json()).toMatchObject({ summary: saved.summary, review: saved.review, xpAwarded: saved.xpAwarded });
     expect(getCollectionMap("users").get("stu_1")?.totalXp).toBe(saved.xpAwarded);
-    expect(getCollectionMap("dailyStats").get(`stu_1_${getISTParts().dateKey}`)?.questionsAnswered).toBe(2);
+    expect(getCollectionMap("dailyStats").get(`stu_1_${getISTParts().dateKey}`)?.questionsAnswered).toBe(1);
+    getCollectionMap("quizAttempts").set("other-student", { ...quiz, studentId: "another-student" });
+    const history = await historyGet(makeReq("/api/student/history?kind=quiz"));
+    expect(await history.json()).toMatchObject({ rows: [{ id: "partial-quiz", status: "completed", counts: { correct: 1, incorrect: 0, unanswered: 1 }, score: 4 }] });
+    const reopen = await quizResultGet(makeReq("/api/quizzes/partial-quiz/results"), { params: Promise.resolve({ attemptId: "partial-quiz" }) });
+    expect(await reopen.json()).toMatchObject({ review: [{ id: "q_1", marks: 4 }, { id: "q_2", marks: 0 }] });
+    const analytics = await studentAnalyticsGet(makeReq("/api/student/analytics"));
+    const report = await analytics.json();
+    expect(report.days.at(-1)).toMatchObject({ questionsAnswered: 1, correct: 1, incorrect: 0, unanswered: 1 });
+    expect(report.subjects).toContainEqual(expect.objectContaining({ subject: "Physics", attempted: 1, accuracy: 100 }));
+    getCollectionMap("quizGrading").delete("partial-quiz");
+    const legacyResult = await quizResultGet(makeReq("/api/quizzes/partial-quiz/results"), { params: Promise.resolve({ attemptId: "partial-quiz" }) });
+    expect(await legacyResult.json()).toMatchObject({ review: [{ id: "q_1", marks: 4 }, { id: "q_2", marks: 0 }] });
     const mastery = () => getCollectionMap("conceptMastery").get("stu_1_phy-12-circuits_L3");
     expect(mastery()).toMatchObject({ attempted: 1, correct: 1 });
     getCollectionMap("quizAttempts").set("repeated-quiz", quiz);
@@ -724,6 +831,8 @@ describe("Complete Student & Guardian API Journeys", () => {
     const failed = await quizPut(makeReq("/api/quizzes", "PUT", { quizId: "missing-key-quiz", answers: [answer] }));
     expect(failed.status).toBe(409);
     expect(getCollectionMap("quizAttempts").get("missing-key-quiz")?.status).toBe("in_progress");
+    const locked = await quizResultGet(makeReq("/api/quizzes/missing-key-quiz/results"), { params: Promise.resolve({ attemptId: "missing-key-quiz" }) });
+    expect(locked.status).toBe(404);
   });
 
   it("keeps the generator key hidden and publishes only independently verified mapped questions", async () => {
@@ -950,6 +1059,9 @@ describe("Complete Student & Guardian API Journeys", () => {
     expect(resultsRes.status).toBe(200);
     const resultsBody = await resultsRes.json();
     expect(resultsBody.reviewItems).toHaveLength(180);
+    expect(resultsBody.reviewItems.reduce((sum: number, item: { marks: number }) => sum + item.marks, 0)).toBe(confirmBody.breakdown.totalScore);
+    const historyRes = await historyGet(makeReq("/api/student/history?kind=exam"));
+    expect(await historyRes.json()).toMatchObject({ rows: [{ id: attempt.id, status: "completed", score: 695, counts: { correct: 175, incorrect: 5, unanswered: 0 } }] });
 
     // 4. Spaced repetition reactivation check: mark revision due in the past, GET /api/student/revision reactivates it
     const revId = `stu_1_rev_q_1`;

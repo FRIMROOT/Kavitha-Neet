@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   Bar,
@@ -29,6 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { BentoSkeleton, EmptyState } from "@/components/ui/page-primitives";
+import { getISTParts } from "@/lib/scheduling/ist-clock";
 import type {
   ExamAttemptRecord,
   ExamPaperQuestion,
@@ -39,6 +41,7 @@ interface ReviewItem {
   question: ExamPaperQuestion;
   selectedOptions: number[];
   status: string;
+  marks: number;
   correctOption: 1 | 2 | 3 | 4;
   explanation: string;
   optionExplanations?: Record<"1" | "2" | "3" | "4", string>;
@@ -65,6 +68,7 @@ export default function ExamResultsPage() {
   const [error, setError] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<"all" | "correct" | "incorrect" | "unanswered">("all");
   const [filterSubject, setFilterSubject] = useState<string>("All");
+  const [reviewPage, setReviewPage] = useState(0);
   const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
   const [resumingTeaching, setResumingTeaching] = useState(false);
   const [followUpState, setFollowUpState] = useState<
@@ -95,23 +99,31 @@ export default function ExamResultsPage() {
   }, [authLoading, profile, router, authFetch, params.attemptId]);
 
   const reviewedAttempt = data?.attempt.id;
+  const reviewedDate = data?.attempt.assignedDate;
   useEffect(() => {
-    if (profile?.role !== "student" || !reviewedAttempt || queuedAttempt.current === reviewedAttempt) return;
+    if (profile?.role !== "student" || !reviewedAttempt || reviewedDate !== getISTParts().dateKey || queuedAttempt.current === reviewedAttempt) return;
     queuedAttempt.current = reviewedAttempt;
     void authFetch("/api/exams/prepare", { method: "POST", body: JSON.stringify({ afterAttemptId: reviewedAttempt }) })
       .catch(() => undefined);
-  }, [authFetch, profile?.role, reviewedAttempt]);
+  }, [authFetch, profile?.role, reviewedAttempt, reviewedDate]);
 
   const filteredItems = useMemo(() => {
     if (!data) return [];
     return data.reviewItems.filter((item) => {
       if (filterSubject !== "All" && item.question.subject !== filterSubject) return false;
       if (filterStatus === "correct") return item.isCorrect;
-      if (filterStatus === "incorrect") return !item.isCorrect && item.selectedOptions.length > 0;
-      if (filterStatus === "unanswered") return item.selectedOptions.length === 0;
+      if (filterStatus === "incorrect") return item.status === "incorrect" || item.status === "multiple_marked";
+      if (filterStatus === "unanswered") return item.status === "unanswered";
       return true;
     });
   }, [data, filterStatus, filterSubject]);
+  const pageSize = 30;
+  const firstItem = reviewPage * pageSize;
+  const pageCount = Math.ceil(filteredItems.length / pageSize);
+  const moveReviewPage = (page: number) => {
+    setReviewPage(page);
+    document.getElementById("question-review")?.scrollIntoView({ block: "start" });
+  };
 
   const handleReportQuestion = async (questionId: string) => {
     const details = prompt("Describe the issue with this question (answer key, diagram, calculation):");
@@ -244,26 +256,37 @@ export default function ExamResultsPage() {
                       <BarChart data={Object.values(breakdown.bySubject)}>
                         <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                         <XAxis dataKey="subject" tick={{ fontSize: 12 }} />
-                        <YAxis domain={[0, 180]} tick={{ fontSize: 12 }} />
+                        <YAxis domain={[(min: number) => Math.min(0, min), 180]} tick={{ fontSize: 12 }} />
                         <Tooltip />
                         <Bar dataKey="marks" fill="#6C44D9" radius={[8, 8, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead><tr><th scope="col">Subject</th><th scope="col">Answered</th><th scope="col">Correct</th><th scope="col">Mistakes</th><th scope="col">Blank</th><th scope="col">Marks</th></tr></thead>
+                      <tbody>{Object.values(breakdown.bySubject).map((subject) => (
+                        <tr key={subject.subject} className="border-t border-border">
+                          <th scope="row" className="py-2 pr-2">{subject.subject}</th><td>{subject.attempted}</td><td>{subject.correct}</td><td>{subject.incorrect}</td><td>{subject.unanswered}</td><td>{subject.marks} / {subject.maxMarks}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
                   </div>
                 </CardContent>
               </Card>
             </div>
 
             {/* Question-Wise Review & Personalized Wrong-Answer Teaching */}
-            <Card className="p-6 space-y-5">
+            <Card id="question-review" className="scroll-mt-20 p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-heading text-xl font-bold">
                     Question-Wise Review & Personalized AI Teaching
                   </h2>
                   <p className="text-xs text-muted">
-                    Showing {filteredItems.length} of {data.reviewItems.length} questions
+                    {filteredItems.length ? `Showing ${firstItem + 1}–${Math.min(firstItem + pageSize, filteredItems.length)} of ${filteredItems.length} matching questions` : "No matching questions"}
                   </p>
+                  <Link href="/student/history?kind=exam" className="text-sm text-primary underline">Full NEET test history</Link>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {data.attempt.teachingStatus === "partial" && profile?.role === "student" && (
@@ -282,7 +305,7 @@ export default function ExamResultsPage() {
                       key={st}
                       variant={filterStatus === st ? "default" : "outline"}
                       size="sm"
-                      onClick={() => setFilterStatus(st)}
+                      onClick={() => { setFilterStatus(st); setReviewPage(0); }}
                       className="capitalize"
                     >
                       {st}
@@ -293,16 +316,25 @@ export default function ExamResultsPage() {
                       key={subj}
                       variant={filterSubject === subj ? "secondary" : "ghost"}
                       size="sm"
-                      onClick={() => setFilterSubject(subj)}
+                      onClick={() => { setFilterSubject(subj); setReviewPage(0); }}
                     >
                       {subj}
                     </Button>
                   ))}
                 </div>
               </div>
+              {pageCount > 1 && (
+                <div className="flex items-center justify-between gap-2">
+                  <Button size="sm" variant="outline" disabled={reviewPage === 0} onClick={() => setReviewPage(reviewPage - 1)}>Previous</Button>
+                  <label className="text-sm">Page <select className="rounded border border-border bg-card px-2 py-1" value={reviewPage} onChange={(e) => setReviewPage(Number(e.target.value))}>
+                    {Array.from({ length: pageCount }, (_, i) => <option key={i} value={i}>{i + 1} of {pageCount}</option>)}
+                  </select></label>
+                  <Button size="sm" variant="outline" disabled={reviewPage >= pageCount - 1} onClick={() => setReviewPage(reviewPage + 1)}>Next</Button>
+                </div>
+              )}
 
               <div className="space-y-4">
-                {filteredItems.slice(0, 60).map((item) => {
+                {filteredItems.slice(firstItem, firstItem + pageSize).map((item) => {
                   const selectedText = item.selectedOptions.length
                     ? item.selectedOptions.join(", ")
                     : "Unanswered";
@@ -326,14 +358,14 @@ export default function ExamResultsPage() {
                         <div className="flex items-center gap-2">
                           {item.isCorrect ? (
                             <Badge variant="success">
-                              <CheckCircle2 className="h-3.5 w-3.5" /> +4 Marks
+                              <CheckCircle2 className="h-3.5 w-3.5" /> +{item.marks} Marks
                             </Badge>
-                          ) : item.selectedOptions.length > 0 ? (
+                          ) : item.status !== "unanswered" ? (
                             <Badge variant="error">
-                              <XCircle className="h-3.5 w-3.5" /> -1 Mark (Marked {selectedText})
+                              <XCircle className="h-3.5 w-3.5" /> {item.marks} Mark (Marked {selectedText})
                             </Badge>
                           ) : (
-                            <Badge variant="outline">0 Marks (Unanswered)</Badge>
+                              <Badge variant="outline">{item.marks} Marks (Unanswered)</Badge>
                           )}
                           <Button
                             variant="ghost"
@@ -473,6 +505,7 @@ export default function ExamResultsPage() {
                   );
                 })}
               </div>
+              {reviewPage + 1 < pageCount && <Button variant="outline" onClick={() => moveReviewPage(reviewPage + 1)}>Next questions</Button>}
             </Card>
           </>
         )}

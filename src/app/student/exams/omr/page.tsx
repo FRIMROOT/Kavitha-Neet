@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   Camera,
@@ -25,7 +25,13 @@ interface TodayExamResponse {
 }
 
 export default function OMRUploadPage() {
+  return <Suspense fallback={<BentoSkeleton rows={1} />}><OMRUploadContent /></Suspense>;
+}
+
+function OMRUploadContent() {
   const router = useRouter();
+  const attemptId = useSearchParams().get("attemptId");
+  const attemptUrl = `/api/exams/today?view=omr${attemptId ? `&attemptId=${encodeURIComponent(attemptId)}` : ""}`;
   const { profile, loading: authLoading } = useAuth();
   const authFetch = useAuthFetch();
 
@@ -40,9 +46,10 @@ export default function OMRUploadPage() {
   const [answers, setAnswers] = useState<OMRBubbleAnswer[]>([]);
   const [reviewAccepted, setReviewAccepted] = useState(false);
 
-  const loadAttempt = useCallback(async () => {
+  const loadAttempt = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await authFetch<TodayExamResponse>("/api/exams/today?view=omr");
+      const res = await authFetch<TodayExamResponse>(attemptUrl, { signal });
+      if (signal?.aborted) return;
       setAttempt(res.attempt);
       if (res.attempt?.status === "completed") {
         router.replace(`/student/exams/${res.attempt.id}/results`);
@@ -52,11 +59,11 @@ export default function OMRUploadPage() {
         setAnswers(res.attempt.responses);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load exam attempt.");
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : "Failed to load exam attempt.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  }, [authFetch, router]);
+  }, [attemptUrl, authFetch, router]);
 
   useEffect(() => {
     if (!authLoading && !profile) {
@@ -64,29 +71,10 @@ export default function OMRUploadPage() {
       return;
     }
     if (!profile) return;
-    let active = true;
-    authFetch<TodayExamResponse>("/api/exams/today?view=omr")
-      .then((res) => {
-        if (!active) return;
-        setAttempt(res.attempt);
-        if (res.attempt?.status === "completed") {
-          router.replace(`/student/exams/${res.attempt.id}/results`);
-          return;
-        }
-        if (res.attempt?.status === "review_required" && res.attempt.responses?.length) {
-          setAnswers(res.attempt.responses);
-        }
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load exam attempt.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [authLoading, profile, router, authFetch]);
+    const controller = new AbortController();
+    queueMicrotask(() => { if (!controller.signal.aborted) void loadAttempt(controller.signal); });
+    return () => controller.abort();
+  }, [authLoading, profile, router, loadAttempt]);
 
   const handleFileChange = (page: number, file: File | null) => {
     setFiles((prev) => ({ ...prev, [page]: file }));
@@ -171,6 +159,7 @@ export default function OMRUploadPage() {
           })),
         }),
       });
+      window.dispatchEvent(new Event("weekly-mock-updated"));
       router.push(`/student/exams/${attempt.id}/results`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to score OMR responses.");
@@ -409,18 +398,32 @@ export default function OMRUploadPage() {
                         </Button>
                       </div>
                     ) : (
-                      <label className="flex flex-col items-center justify-center h-64 rounded-[18px] border-2 border-dashed border-primary/35 bg-primary/5 hover:bg-primary/10 cursor-pointer transition-colors p-4 text-center">
-                        <Camera className="h-8 w-8 text-primary mb-2" />
-                        <span className="text-xs font-semibold">Tap to Capture or Upload</span>
-                        <span className="text-[11px] text-muted mt-1">JPEG, PNG or WEBP (max 12MB)</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          capture="environment"
-                          className="hidden"
-                          onChange={(e) => handleFileChange(page, e.target.files?.[0] ?? null)}
-                        />
-                      </label>
+                      <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-[18px] border-2 border-dashed border-primary/35 bg-primary/5 p-4 text-center">
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-primary/35 px-3 py-2 text-sm font-semibold hover:bg-primary/10 focus-within:outline-2 focus-within:outline-primary">
+                            <Camera className="h-4 w-4 text-primary" />
+                            Take photo
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              capture="environment"
+                              className="sr-only"
+                              onChange={(e) => handleFileChange(page, e.target.files?.[0] ?? null)}
+                            />
+                          </label>
+                          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-primary/35 px-3 py-2 text-sm font-semibold hover:bg-primary/10 focus-within:outline-2 focus-within:outline-primary">
+                            <Upload className="h-4 w-4 text-primary" />
+                            Choose photo
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="sr-only"
+                              onChange={(e) => handleFileChange(page, e.target.files?.[0] ?? null)}
+                            />
+                          </label>
+                        </div>
+                        <span className="text-xs text-muted">JPEG, PNG or WebP (max 12 MB)</span>
+                      </div>
                     )}
                   </CardContent>
                 </Card>
