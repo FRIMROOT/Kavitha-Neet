@@ -3,7 +3,9 @@ import { APP_CONFIG } from "@/config/app-config";
 import { callCoreExamAI } from "@/lib/ai/clients/exam-client";
 import { PROMPT_VERSIONS } from "@/lib/ai/shared/prompt-versions";
 import { OMRRecognitionSectionSchema } from "@/schemas/ai-schemas";
-import type { OMRBubbleAnswer } from "@/types/domain";
+import type { OMRBubbleAnswer, OMRSheetLayout } from "@/types/domain";
+import { recognizeKavithaPage } from "./kavitha-page-reader";
+import { recognizeRedSectionPage } from "./red-section-reader";
 
 export interface ImageQualityReport {
   acceptable: boolean;
@@ -80,7 +82,7 @@ async function validateAndNormalizeSheet(
 }
 
 /**
- * Official NTA single-page A4 OMR preprocessor (all 180 MCQs across 4 right-side columns:
+ * Kavitha single-page A4 OMR preprocessor (all 180 MCQs across 4 right-side columns:
  * Q001-045, Q046-090, Q091-135, Q136-180). Splits each 45-row column into crisp upper (23 Qs)
  * and lower (22 Qs) strips (8 strips total) for high-precision bubble detection.
  */
@@ -95,25 +97,21 @@ export async function preprocessOfficialSinglePageOMR(imageBuffer: Buffer): Prom
   }
 
   const { normalizedBuffer, normW, normH } = norm;
-  // Right response panel spans roughly x: 31%..97%, y: 5%..90%
-  const gridLeft = Math.floor(normW * 0.305);
-  const gridRight = Math.floor(normW * 0.975);
-  const totalGridW = Math.max(200, gridRight - gridLeft);
-  const colW = Math.floor(totalGridW / 4);
-
-  const gridTop = Math.floor(normH * 0.045);
-  const gridBottom = Math.floor(normH * 0.905);
-  const totalGridH = Math.max(200, gridBottom - gridTop);
-  const upperH = Math.floor(totalGridH * 0.54);
-  const lowerTop = Math.max(0, gridTop + Math.floor(totalGridH * 0.49));
-  const lowerH = Math.min(normH - lowerTop, Math.ceil(totalGridH * 0.51));
+  // Match the printed grid's proportions, with room for slightly uneven phone framing.
+  const x = (points: number) => Math.round(normW * points / 595.28);
+  const y = (points: number) => Math.round(normH * points / 841.89);
+  const gridTop = y(46);
+  const split = 85 + 22.5 * 14.5;
+  const lowerTop = y(split - 19);
+  const upperH = y(split + 19) - gridTop;
+  const lowerH = y(742) - lowerTop;
 
   const columns: CroppedOMRColumn[] = [];
 
   for (let col = 0; col < 4; col++) {
     const colStartQ = col * 45 + 1;
-    const left = Math.max(0, gridLeft + col * colW - 16);
-    const width = Math.min(normW - left, colW + 32);
+    const left = x(198 + col * 92 - 12);
+    const width = x(87 + 24);
 
     const upperBuf = await sharp(normalizedBuffer)
       .extract({
@@ -223,16 +221,41 @@ export async function preprocessOMRPage(
 export async function recognizeOMRPages(params: {
   examId: string;
   pages: Array<{ pageNumber: number; buffer: Buffer }>;
+  layout?: OMRSheetLayout;
 }): Promise<{
   answers: OMRBubbleAnswer[];
   reviewRequiredCount: number;
   rejectedPages: Array<{ pageNumber: number; reason: string }>;
 }> {
+  if (params.layout === "red-ab") {
+    const page = params.pages[0];
+    const answers = params.pages.length === 1 && page.pageNumber === 1
+      ? await recognizeRedSectionPage(page.buffer)
+      : null;
+    return answers
+      ? { answers, reviewRequiredCount: answers.filter((answer) => answer.needsReview).length, rejectedPages: [] }
+      : {
+          answers: [], reviewRequiredCount: 0,
+          rejectedPages: [{
+            pageNumber: 1, reason: "The red Section A/B grid could not be aligned. Retake one upright photo with Q001–Q200 fully visible and nothing covering the sheet.",
+          }],
+        };
+  }
+
   const answerMap = new Map<number, OMRBubbleAnswer>();
   const rejectedPages: Array<{ pageNumber: number; reason: string }> = [];
   const allStrips: CroppedOMRColumn[] = [];
 
   const isSinglePageOfficial = params.pages.length === 1;
+  if (isSinglePageOfficial) {
+    const answers = await recognizeKavithaPage(params.pages[0].buffer);
+    if (answers) return {
+      answers,
+      reviewRequiredCount: answers.filter((answer) => answer.needsReview).length,
+      rejectedPages: [],
+    };
+  }
+
 
   for (const page of params.pages) {
     const prep = isSinglePageOfficial
@@ -249,53 +272,84 @@ export async function recognizeOMRPages(params: {
     allStrips.push(...prep.columns);
   }
 
-  // Process strips in parallel waves of 4 for fast, accurate Gemini Vision recognition
-  for (let i = 0; i < allStrips.length; i += 4) {
-    const wave = allStrips.slice(i, i + 4);
-    await Promise.all(
-      wave.map(async (col) => {
-        const prompt = [
-          `Inspect this cropped NEET OMR column strip covering questions Q${col.startQuestion} to Q${col.endQuestion}.`,
-          `Exam ID: ${params.examId} | Template Version: ${APP_CONFIG.omrTemplateVersion}`,
-          `Each numbered row (${String(col.startQuestion).padStart(3, "0")}..${String(col.endQuestion).padStart(3, "0")}) has 4 circular bubbles labeled 1, 2, 3, 4.`,
-          `Rules:`,
-          `- If exactly one bubble is clearly darkened/filled, return status "answered" and selectedOptions: [n].`,
-          `- If no bubble is darkened, return status "unanswered" and selectedOptions: [].`,
-          `- If 2 or more bubbles are darkened, return status "multiple_marked" and selectedOptions with all marked numbers.`,
-          `- If a mark is faint or ambiguous, lower confidence below 0.80 so the student can manually confirm it. NEVER guess.`,
-        ].join("\n");
+  if (rejectedPages.length) return { answers: [], reviewRequiredCount: 0, rejectedPages };
 
-        const res = await callCoreExamAI({
-          model: APP_CONFIG.ai.models.omrVision,
-          promptVersion: PROMPT_VERSIONS.omrVision,
-          taskName: `omr_recognize_p${col.pageNumber}_c${col.columnIndex}`,
-          priority: "critical",
-          systemInstruction:
-            "You are a precision OMR bubble reader. Extract darkened bubble indices strictly from visual evidence in the image.",
-          prompt,
-          inlineImages: [{ mimeType: "image/jpeg", base64Data: col.base64Jpeg }],
-          schema: OMRRecognitionSectionSchema,
-          temperature: 0.05,
-        });
-
-        for (const ans of res.data.answers) {
-          if (ans.questionNumber < col.startQuestion || ans.questionNumber > col.endQuestion) continue;
-          const selectedOptions = [...new Set(ans.selectedOptions)];
-          const status = selectedOptions.length === 0 ? "unanswered" : selectedOptions.length === 1 ? "answered" : "multiple_marked";
-          const needsReview =
-            ans.confidence < 0.85 ||
-            status === "multiple_marked" || ans.status !== status || selectedOptions.length !== ans.selectedOptions.length;
-
-          answerMap.set(ans.questionNumber, {
-            questionNumber: ans.questionNumber,
-            selectedOptions,
-            status,
-            confidence: ans.confidence,
-            needsReview,
-          });
-        }
-      })
+  const readSection = async (strips: CroppedOMRColumn[]) => {
+    const first = strips[0];
+    const last = strips[strips.length - 1];
+    const prompt = [
+      `Read the provided strips in order, covering printed Q${first.startQuestion}–Q${last.endQuestion}.`,
+      `Exam ID: ${params.examId} | Template Version: ${APP_CONFIG.omrTemplateVersion}`,
+      "Verify that the printed question labels and four numbered bubbles (1, 2, 3, 4) match the Kavitha sheet.",
+      "If the image shows an A/B/C/D sheet, Section A and Section B, or another paper, return unsupportedTemplate: true and answers: [].",
+      "Read the printed question number for every result. Omit unreadable or incomplete rows. Never guess a number from its position.",
+      "Return answered for one filled bubble, multiple_marked for several, and unanswered for a readable blank row.",
+      "Return confidence below 0.80 for faint or ambiguous marks.",
+    ].join("\n");
+    const result = await callCoreExamAI({
+      model: APP_CONFIG.ai.models.omrVision,
+      promptVersion: PROMPT_VERSIONS.omrVision,
+      taskName: `omr_recognize_p${first.pageNumber}_c${first.columnIndex}`,
+      priority: "critical",
+      systemInstruction: "Extract only the visually observed OMR markings and their printed row numbers.",
+      prompt,
+      inlineImages: strips.map(({ base64Jpeg }) => ({ mimeType: "image/jpeg", base64Data: base64Jpeg })),
+      schema: OMRRecognitionSectionSchema,
+      temperature: 0.05,
+      maxRetries: 0,
+      timeoutMs: 25_000,
+    });
+    const rows = result.data.answers.filter(({ questionNumber }) =>
+      questionNumber >= first.startQuestion && questionNumber <= last.endQuestion
     );
+    return { unsupportedTemplate: result.data.unsupportedTemplate, rows };
+  };
+
+  const addRows = (rows: Awaited<ReturnType<typeof readSection>>["rows"]) => {
+    for (const row of rows) {
+      const selectedOptions = [...new Set(row.selectedOptions)];
+      const status = selectedOptions.length === 0 ? "unanswered" : selectedOptions.length === 1 ? "answered" : "multiple_marked";
+      const previous = answerMap.get(row.questionNumber);
+      const needsReview = Boolean(previous?.needsReview || (previous &&
+        JSON.stringify(previous.selectedOptions) !== JSON.stringify(selectedOptions))) ||
+        row.confidence < 0.85 || status === "multiple_marked" || row.status !== status ||
+        selectedOptions.length !== row.selectedOptions.length;
+      answerMap.set(row.questionNumber, {
+        questionNumber: row.questionNumber, selectedOptions, status, confidence: row.confidence, needsReview,
+      });
+    }
+  };
+
+  if (isSinglePageOfficial) {
+    // Check the first numbered column before spending requests on the rest of an incompatible sheet.
+    const mismatch = {
+      answers: [], reviewRequiredCount: 0,
+      rejectedPages: [{ pageNumber: 1, reason: "The scan could not match this photo to the Kavitha Q001–Q180 sheet. Use the one-page PDF from Daily Exam, or enter the existing sheet’s marks manually." }],
+    };
+    const first = await readSection(allStrips.slice(0, 2));
+    addRows(first.rows);
+    if (first.unsupportedTemplate || answerMap.size < 20) return mismatch;
+
+    const remaining = await Promise.allSettled([2, 4, 6].map((start) => readSection(allStrips.slice(start, start + 2))));
+    for (const result of remaining) {
+      if (result.status === "fulfilled") {
+        if (result.value.unsupportedTemplate) return mismatch;
+        addRows(result.value.rows);
+      }
+    }
+    if (answerMap.size < 135) {
+      const blocked = remaining.find((result) => result.status === "rejected");
+      if (blocked) throw blocked.reason;
+      return mismatch;
+    }
+  } else {
+    for (let i = 0; i < allStrips.length; i += 3) {
+      const wave = await Promise.allSettled(allStrips.slice(i, i + 3).map((strip) => readSection([strip])));
+      for (const result of wave) {
+        if (result.status === "rejected") throw result.reason;
+        addRows(result.value.rows);
+      }
+    }
   }
 
   // Ensure full 1..180 coverage, flagging any missing rows for review

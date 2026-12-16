@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { APP_CONFIG } from "@/config/app-config";
+import { KAVITHA_OMR_PAGE } from "./kavitha-page-geometry";
 
 /**
  * Generates an official single-page A4 NTA-format NEET OMR Answer Sheet PDF
@@ -17,8 +18,7 @@ export async function generateStandardOMRPdf(params: {
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
   // A4 Portrait in PDF points: 595.28 x 841.89
-  const PAGE_W = 595.28;
-  const PAGE_H = 841.89;
+  const { width: PAGE_W, height: PAGE_H, markerSize, markerLeft, markerTop, markerBottomInset } = KAVITHA_OMR_PAGE;
   const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
 
   const accent = rgb(0.72, 0.14, 0.42); // Official NTA pink/magenta outline
@@ -26,14 +26,15 @@ export async function generateStandardOMRPdf(params: {
   const muted = rgb(0.35, 0.35, 0.35);
 
   // 4 Corner Black Fiducial Alignment Squares (10x10 pt)
+  const halfMarker = markerSize / 2;
   const fiducials = [
-    [22, PAGE_H - 34],
-    [PAGE_W - 32, PAGE_H - 34],
-    [22, 22],
-    [PAGE_W - 32, 22],
+    [markerLeft, PAGE_H - markerTop],
+    [PAGE_W - markerLeft, PAGE_H - markerTop],
+    [markerLeft, markerBottomInset],
+    [PAGE_W - markerLeft, markerBottomInset],
   ];
   for (const [fx, fy] of fiducials) {
-    page.drawRectangle({ x: fx, y: fy, width: 10, height: 10, color: rgb(0, 0, 0) });
+    page.drawRectangle({ x: fx - halfMarker, y: fy - halfMarker, width: markerSize, height: markerSize, color: rgb(0, 0, 0) });
   }
 
   // Top Header Tabs (OMR ANSWER SHEET | ORIGINAL COPY)
@@ -273,12 +274,9 @@ export async function generateStandardOMRPdf(params: {
   // =========================================================================
   // RIGHT SECTION (x: 198..564): 4 Response Columns (Q001-Q045 .. Q136-Q180)
   // =========================================================================
-  const gridLeftX = 198;
-  const colW = 87;
-  const colGap = 5;
-  const gridTopY = PAGE_H - 54;
-  const headerH = 22;
-  const rowStep = 14.5; // 45 * 14.5 = 652.5 pt cleanly fits A4 height!
+  const { gridLeft: gridLeftX, columnWidth: colW, columnGap: colGap, headerHeight: headerH, rowStep,
+    firstRowInset, firstBubbleInset, bubbleStep, bubbleRadius } = KAVITHA_OMR_PAGE;
+  const gridTopY = PAGE_H - KAVITHA_OMR_PAGE.gridTop;
   const gridBodyH = 45 * rowStep + 6;
 
   for (let col = 0; col < 4; col++) {
@@ -310,13 +308,13 @@ export async function generateStandardOMRPdf(params: {
     page.drawText("Q.No.", { x: cx + 2.5, y: gridTopY - 11, size: 6.5, font: fontBold, color: black });
     page.drawText("Response", { x: cx + 36, y: gridTopY - 9, size: 6.8, font: fontBold, color: black });
     for (let opt = 1; opt <= 4; opt++) {
-      const bx = cx + 29 + (opt - 1) * 15.5;
+      const bx = cx + firstBubbleInset + (opt - 1) * bubbleStep;
       page.drawText(String(opt), { x: bx - 1.5, y: gridTopY - 19, size: 6.5, font: fontBold, color: black });
     }
 
     for (let row = 0; row < 45; row++) {
       const qNum = colStartQ + row;
-      const ry = gridTopY - headerH - 9 - row * rowStep;
+      const ry = gridTopY - headerH - firstRowInset - row * rowStep;
 
       if (row % 5 === 4 && row < 44) {
         page.drawLine({
@@ -336,11 +334,11 @@ export async function generateStandardOMRPdf(params: {
       });
 
       for (let opt = 1; opt <= 4; opt++) {
-        const bx = cx + 29 + (opt - 1) * 15.5;
+        const bx = cx + firstBubbleInset + (opt - 1) * bubbleStep;
         page.drawCircle({
           x: bx,
           y: ry,
-          size: 4.8,
+          size: bubbleRadius,
           borderColor: accent,
           borderWidth: 0.75,
         });

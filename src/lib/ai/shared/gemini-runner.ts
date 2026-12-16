@@ -11,6 +11,15 @@ export type JobPriority = "critical" | "high" | "normal" | "background";
 const PROVIDER_THROTTLE = /\b429\b|RESOURCE_EXHAUSTED|requests per day limit exceeded/i;
 const PROVIDER_COOLDOWN_MS = 60_000;
 
+export function isGeminiCapacityError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return PROVIDER_THROTTLE.test(message) || /Configured .*Gemini .* capacity reached|Daily internal request budget .* exhausted/i.test(message);
+}
+
+export function isGeminiMinuteLimit(error: unknown): boolean {
+  return error instanceof Error && /Configured rolling-minute Gemini .* capacity reached/.test(error.message);
+}
+
 export interface GeminiCallOptions<T extends z.ZodTypeAny> {
   engine: AIEngineType;
   apiKey: string | undefined;
@@ -299,9 +308,22 @@ export async function runStructuredGemini<T extends z.ZodTypeAny>(
   const maxRetries = options.maxRetries ?? APP_CONFIG.ai.maxRetries;
   const timeoutMs = options.timeoutMs ?? APP_CONFIG.ai.timeoutMs;
   const activeModel = options.model;
-  const estimatedInputTokens = Buffer.byteLength(JSON.stringify({
-    parts, systemInstruction: options.systemInstruction, responseSchema: cleanSchema,
+  const instructionBytes = Buffer.byteLength(JSON.stringify({
+    systemInstruction: options.systemInstruction, responseSchema: cleanSchema,
   }));
+  let estimatedInputTokens = instructionBytes + Buffer.byteLength(options.prompt);
+  // Base64 transport size has no relationship to the model's image or audio tokens.
+  if (parts.length > 1 && configuredGeminiWindows(activeModel).some(({ limits }) => limits.tpm || limits.dailyInputTokens)) {
+    const counted = await ai.models.countTokens({
+      model: activeModel,
+      contents: [{ role: "user", parts }],
+      config: { httpOptions: { timeout: Math.min(timeoutMs, 12_000), retryOptions: { attempts: 1 } } },
+    });
+    if (!counted.totalTokens || !Number.isSafeInteger(counted.totalTokens)) {
+      throw new Error("Gemini could not count the media input tokens.");
+    }
+    estimatedInputTokens = instructionBytes + Math.ceil(counted.totalTokens * 1.1);
+  }
   let lastError: unknown = null;
   let requests = 0;
   let inputTokens = 0;

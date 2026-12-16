@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { APP_CONFIG } from "@/config/app-config";
 import { formatTeacherHistory, TEACHER_STUDY_RULES, TUTOR_MODE_INSTRUCTIONS } from "@/lib/ai/learning/teacher-instructions";
-import { checkAndReserveBudget } from "@/lib/ai/shared/gemini-runner";
+import { checkAndReserveBudget, isGeminiCapacityError, isGeminiMinuteLimit } from "@/lib/ai/shared/gemini-runner";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { authenticateRequest } from "@/lib/firebase/auth-guard";
 import { readRecentDocuments } from "@/lib/firebase/recent-documents";
@@ -88,10 +88,13 @@ export async function POST(req: NextRequest) {
   try {
     await checkAndReserveBudget("learning", "high", APP_CONFIG.ai.models.learningLive);
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Learning AI budget reached." },
-      { status: 429 }
-    );
+    if (isGeminiMinuteLimit(err)) {
+      return NextResponse.json({ error: "Live Voice is busy. Wait a minute, then try again." }, { status: 429, headers: { "Retry-After": "60" } });
+    }
+    if (isGeminiCapacityError(err)) {
+      return NextResponse.json({ error: "Live Voice has reached its usage limit. You can continue in text if available." }, { status: 429 });
+    }
+    return NextResponse.json({ error: "Live Voice could not start. Try again or continue in text." }, { status: 503 });
   }
 
   const [completedExams, masterySnap, history] = await Promise.all([

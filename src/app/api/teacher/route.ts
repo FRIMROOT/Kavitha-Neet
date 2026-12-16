@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import sharp from "sharp";
 import { NextRequest, NextResponse } from "next/server";
+import { isGeminiCapacityError, isGeminiMinuteLimit } from "@/lib/ai/shared/gemini-runner";
 import { authenticateRequest } from "@/lib/firebase/auth-guard";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { readRecentDocuments } from "@/lib/firebase/recent-documents";
@@ -188,7 +189,13 @@ export async function POST(req: NextRequest) {
       reply: aiRes.data,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "AI Teacher failed to respond.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (isGeminiMinuteLimit(err)) {
+      return NextResponse.json({ error: "AI Teacher is busy. Your question is still in the box. Wait a minute, then send it again." },
+        { status: 429, headers: { "Retry-After": "60" } });
+    }
+    if (isGeminiCapacityError(err)) {
+      return NextResponse.json({ error: "AI Teacher has reached its usage limit. Your question is still in the box. Try again later." }, { status: 429 });
+    }
+    return NextResponse.json({ error: "AI Teacher could not reply. Your question is still in the box. Try again." }, { status: 503 });
   }
 }

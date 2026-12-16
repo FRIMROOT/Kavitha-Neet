@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Tokens } from "@google/genai";
 import { NextRequest } from "next/server";
+import sharp from "sharp";
 import * as learningAI from "@/lib/ai/clients/learning-client";
 import * as examAI from "@/lib/ai/clients/exam-client";
 import { getChapterById } from "@/config/syllabus";
@@ -265,6 +266,7 @@ import { POST as examStartPost } from "@/app/api/exams/start/route";
 import { POST as examPreparePost } from "@/app/api/exams/prepare/route";
 import { POST as examFinishPost } from "@/app/api/exams/finish/route";
 import { POST as omrConfirmPost } from "@/app/api/exams/omr/confirm/route";
+import { POST as omrUploadPost } from "@/app/api/exams/omr/upload/route";
 import { GET as examResultsGet } from "@/app/api/exams/[attemptId]/results/route";
 import { POST as quizPost, PUT as quizPut } from "@/app/api/quizzes/route";
 import { GET as quizResultGet } from "@/app/api/quizzes/[attemptId]/results/route";
@@ -403,6 +405,185 @@ describe("Complete Student & Guardian API Journeys", () => {
     } finally {
       collection.mockRestore();
     }
+  });
+
+  it("lets a student enter a marked sheet manually and requires review before scoring", async () => {
+    const bootstrap = await bootstrapPost(makeReq("/api/admin/bootstrap", "POST", {
+      uid: "stu_1", email: "student@test.com", displayName: "Aarthi", role: "student",
+    }, {
+      "x-bootstrap-secret": "test-bootstrap-secret-value",
+    }));
+    expect(bootstrap.status).toBe(200);
+    seed180QuestionsAndExam(getISTParts().dateKey);
+    const started = await examStartPost(makeReq("/api/exams/start", "POST", {}));
+    expect(started.status).toBe(200);
+    const { attempt } = await started.json();
+    const finished = await examFinishPost(makeReq("/api/exams/finish", "POST", { attemptId: attempt.id }));
+    expect(finished.status).toBe(200);
+
+    const image = await sharp({
+      create: { width: 600, height: 850, channels: 3, background: "white" },
+    }).jpeg().toBuffer();
+    const form = new FormData();
+    form.set("attemptId", attempt.id);
+    form.set("entryMode", "manual");
+    form.set("page1", new File([new Uint8Array(image)], "marked-sheet.jpg", { type: "image/jpeg" }));
+    const upload = await omrUploadPost(new NextRequest("http://localhost:3000/api/exams/omr/upload", {
+      method: "POST", headers: { authorization: "Bearer mock-token" }, body: form,
+    }));
+    expect(upload.status).toBe(200);
+    const draft = await upload.json();
+    expect(draft.status).toBe("review_required");
+    expect(draft.answers).toHaveLength(180);
+    expect(draft.answers.every((answer: { needsReview: boolean }) => answer.needsReview)).toBe(true);
+    const saved = getCollectionMap("examAttempts").get(attempt.id);
+    expect(saved?.omrEntryMode).toBe("manual");
+    const [reviewedUploadId] = saved?.omrUploadIds as string[];
+    const confirmation = {
+      attemptId: attempt.id,
+      reviewedUploadId,
+      answers: Array.from({ length: 180 }, (_, index) => ({
+        questionNumber: index + 1,
+        selectedOptions: index === 0 ? [1] : [],
+        status: index === 0 ? "answered" : "unanswered",
+        manuallyReviewed: true,
+      })),
+    };
+    const unreviewed = await omrConfirmPost(makeReq("/api/exams/omr/confirm", "POST", confirmation));
+    expect(unreviewed.status).toBe(400);
+    const reviewed = await omrConfirmPost(makeReq("/api/exams/omr/confirm", "POST", {
+      ...confirmation, reviewAccepted: true,
+    }));
+    expect(reviewed.status).toBe(200);
+    expect(await reviewed.json()).toMatchObject({ breakdown: { totalScore: 4 } });
+  });
+
+  it("replaces a manual review with one scanned Kavitha page on the same attempt", async () => {
+    getCollectionMap("users").set("stu_1", { role: "student", targetScore: 650 });
+    const attempts = getCollectionMap("examAttempts");
+    const firstUpload = "2026-01-01T00:00:00.000Z";
+    attempts.set("manual_attempt", {
+      id: "manual_attempt", examId: "exam_original", studentId: "stu_1", status: "review_required",
+      omrEntryMode: "manual", omrUploadIds: ["manual_upload"], omrUploadedAt: firstUpload,
+      submittedWithinWindow: true, finalDeadline: firstUpload,
+    });
+    const sheet = await sharp(Buffer.from(
+      '<svg width="600" height="850"><rect width="600" height="850" fill="white"/><rect x="240" y="120" width="250" height="530" fill="black"/></svg>'
+    )).jpeg().toBuffer();
+    const image = new File([new Uint8Array(sheet)], "one-sheet.jpg", { type: "image/jpeg" });
+    const submit = (extraPhoto: boolean) => {
+      const body = new FormData();
+      body.set("attemptId", "manual_attempt");
+      body.set("entryMode", "scan");
+      body.set("layout", "single");
+      body.set("page1", image);
+      if (extraPhoto) body.set("page2", image);
+      return omrUploadPost(new NextRequest("http://localhost:3000/api/exams/omr/upload", {
+        method: "POST", headers: { authorization: "Bearer mock-token" }, body,
+      }));
+    };
+    const visionResult = {
+      model: "mock-vision", promptVersion: "test", inputTokens: 0, outputTokens: 0,
+      thinkingTokens: 0, estimatedCostUsd: 0, requests: 1,
+    };
+    const vision = vi.spyOn(examAI, "callCoreExamAI").mockImplementation(async (call) => {
+      const column = Number(call.taskName.split("_c").at(-1)) / 2;
+      expect(call.inlineImages).toHaveLength(2);
+      expect(call.maxRetries).toBe(0);
+      return {
+        ...visionResult,
+        data: { answers: Array.from({ length: 45 }, (_, index) => ({
+          questionNumber: 1 + column * 45 + index, selectedOptions: [2], status: "answered", confidence: 0.98,
+        })) },
+      };
+    });
+    try {
+      expect((await submit(true)).status).toBe(400);
+      expect(vision).not.toHaveBeenCalled();
+      expect(attempts.get("manual_attempt")?.omrUploadIds).toEqual(["manual_upload"]);
+      const response = await submit(false);
+      expect(response.status).toBe(200);
+      const review = await response.json();
+      expect(review.answers).toHaveLength(180);
+      expect(review.answers[0]).toMatchObject({ questionNumber: 1, selectedOptions: [2] });
+      expect(review.uploadIds).toHaveLength(1);
+      expect(vision).toHaveBeenCalledTimes(4);
+      expect(attempts.get("manual_attempt")).toMatchObject({
+        examId: "exam_original", status: "review_required", omrEntryMode: "scan",
+        omrUploadIds: review.uploadIds, omrUploadedAt: firstUpload, submittedWithinWindow: true,
+      });
+      vision.mockClear();
+      vision.mockResolvedValueOnce({ ...visionResult, data: { unsupportedTemplate: true, answers: [] } });
+      const mismatch = await submit(false);
+      expect(mismatch.status).toBe(422);
+      expect(vision).toHaveBeenCalledTimes(1);
+      expect(attempts.get("manual_attempt")?.omrUploadIds).toEqual(review.uploadIds);
+    } finally {
+      vision.mockRestore();
+    }
+  });
+
+  it("reads the red A/B sheet through Q180 and keeps it in review before scoring", async () => {
+    getCollectionMap("users").set("stu_1", { role: "student", targetScore: 650 });
+    seed180QuestionsAndExam(getISTParts().dateKey);
+    const started = await examStartPost(makeReq("/api/exams/start", "POST", {}));
+    expect(started.status).toBe(200);
+    const { attempt } = await started.json();
+    const finished = await examFinishPost(makeReq("/api/exams/finish", "POST", { attemptId: attempt.id }));
+    expect(finished.status).toBe(200);
+
+    const printedColumns = [
+      [1, 35, 178, 129, 124, 954], [51, 35, 348, 125, 305, 963],
+      [101, 35, 518, 108, 491, 973], [151, 35, 700, 106, 684, 982],
+      [36, 15, 109, 1045, 68, 1447], [86, 15, 297, 1055, 270, 1464],
+      [136, 15, 488, 1066, 473, 1479], [186, 15, 685, 1081, 683, 1495],
+    ];
+    const marks = new Map([[1, [1]], [36, [2]], [146, [1, 4]], [180, [3]], [181, [1]], [200, [4]]]);
+    let grid = "";
+    for (const [first, count, topX, topY, bottomX, bottomY] of printedColumns) {
+      for (let row = 0; row < count; row++) {
+        const t = (row + Math.floor(row / 5) / 3) / (count - 1 + Math.floor((count - 1) / 5) / 3);
+        const progress = t * (0.96 + 0.04 * t);
+        const y = topY + (bottomY - topY) * progress;
+        for (let option = 1; option <= 4; option++) {
+          const x = topX + (bottomX - topX) * progress + (option - 1) * (27 + (y - 110) / 220);
+          const fill = marks.get(first + row)?.includes(option) ? "#202231" : "none";
+          grid += `<ellipse cx="${x}" cy="${y}" rx="11.3" ry="${7.9 + t}" fill="${fill}" stroke="#923b37" stroke-width="1.5"/>`;
+        }
+      }
+    }
+    const photo = await sharp(Buffer.from(
+      `<svg width="803" height="1599"><rect width="803" height="1599" fill="#e1ddd0"/>${grid}</svg>`
+    )).jpeg().toBuffer();
+    const body = new FormData();
+    body.set("attemptId", attempt.id);
+    body.set("layout", "red-ab");
+    body.set("page1", new File([new Uint8Array(photo)], "red-sheet.jpg", { type: "image/jpeg" }));
+    const response = await omrUploadPost(new NextRequest("http://localhost:3000/api/exams/omr/upload", {
+      method: "POST", headers: { authorization: "Bearer mock-token" }, body,
+    }));
+    const scan = await response.json();
+    expect(response.status, JSON.stringify(scan.error)).toBe(200);
+    expect(scan.status).toBe("review_required");
+    expect(scan.answers.map((row: { questionNumber: number }) => row.questionNumber)).toEqual(
+      Array.from({ length: 180 }, (_, index) => index + 1)
+    );
+    expect(scan.answers.map((row: { selectedOptions: number[] }) => row.selectedOptions)).toEqual(
+      Array.from({ length: 180 }, (_, index) => marks.get(index + 1) ?? [])
+    );
+    expect(scan.answers[145]).toMatchObject({ status: "multiple_marked", needsReview: true });
+    const stored = getCollectionMap("examAttempts").get(attempt.id);
+    expect(stored).toMatchObject({ status: "review_required", omrSheetLayout: "red-ab" });
+    expect(stored?.scoreBreakdown).toBeUndefined();
+    const answers = scan.answers.map((row: { questionNumber: number; selectedOptions: number[]; status: string }) => ({
+      ...row, manuallyReviewed: true,
+    }));
+    const confirm = (reviewAccepted: boolean, rows = answers) => omrConfirmPost(makeReq("/api/exams/omr/confirm", "POST", {
+      attemptId: attempt.id, reviewedUploadId: scan.uploadIds[0], reviewAccepted, answers: rows,
+    }));
+    expect((await confirm(false)).status).toBe(400);
+    expect((await confirm(true, [...answers.slice(0, -1), { ...answers[179], questionNumber: 181 }])).status).toBe(400);
+    expect((await confirm(true)).status).toBe(200);
   });
 
   it("prepares the next IST paper headlessly, keeps keys private, and excludes quiz and legacy exam exposure", async () => {

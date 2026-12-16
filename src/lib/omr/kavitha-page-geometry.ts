@@ -1,0 +1,18 @@
+export const KAVITHA_OMR_PAGE = {
+  width: 595.28,
+  height: 841.89,
+  markerSize: 10,
+  markerLeft: 27,
+  markerTop: 29,
+  markerBottomInset: 27,
+  gridLeft: 198,
+  gridTop: 54,
+  columnWidth: 87,
+  columnGap: 5,
+  headerHeight: 22,
+  firstRowInset: 9,
+  rowStep: 14.5,
+  firstBubbleInset: 29,
+  bubbleStep: 15.5,
+  bubbleRadius: 4.8,
+} as const;

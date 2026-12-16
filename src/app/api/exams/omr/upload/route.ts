@@ -3,8 +3,11 @@ import sharp from "sharp";
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/firebase/auth-guard";
 import { getAdminDb, getAdminStorage } from "@/lib/firebase/admin";
+import { isGeminiCapacityError, isGeminiMinuteLimit } from "@/lib/ai/shared/gemini-runner";
 import { recognizeOMRPages } from "@/lib/omr/omr-processor";
-import type { ExamAttemptRecord } from "@/types/domain";
+import type { ExamAttemptRecord, OMRSheetLayout } from "@/types/domain";
+
+export const maxDuration = 180;
 
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_SHARP_FORMATS = new Set(["jpeg", "png", "webp"]);
@@ -31,6 +34,8 @@ export async function POST(req: NextRequest) {
   if (!/^(?!__.*__$)[\w-]{1,150}$/.test(attemptId)) {
     return NextResponse.json({ error: "Invalid attemptId." }, { status: 400 });
   }
+  const manual = formData.get("entryMode") === "manual";
+  const requestedLayout = formData.get("layout");
 
   const pages: Array<{ pageNumber: number; buffer: Buffer; mimeType: string; ext: string }> = [];
   for (let p = 1; p <= 3; p++) {
@@ -64,9 +69,17 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  if (pages.length === 0) {
-    return NextResponse.json({ error: "Upload at least 1 OMR page image." }, { status: 400 });
+  if ((requestedLayout === "single" || requestedLayout === "red-ab") && (pages.length !== 1 || pages[0].pageNumber !== 1)) {
+    return NextResponse.json({ error: "Upload one full-page photo of the selected OMR sheet." }, { status: 400 });
   }
+  if (pages.length === 0) {
+    return NextResponse.json({ error: "Upload a photo of your OMR sheet." }, { status: 400 });
+  }
+  if (!manual && (requestedLayout === "legacy" || pages.length > 1) && pages.length !== 3) {
+    return NextResponse.json({ error: "Upload all three pages of the Kavitha legacy OMR sheet, or choose Enter answers manually." }, { status: 400 });
+  }
+  const layout: OMRSheetLayout = requestedLayout === "red-ab" ? "red-ab"
+    : requestedLayout === "legacy" || pages.length > 1 ? "legacy" : "single";
 
   const db = getAdminDb();
   const attRef = db.collection("examAttempts").doc(attemptId);
@@ -92,13 +105,8 @@ export async function POST(req: NextRequest) {
         throw new Error(`BAD_STATUS:Cannot upload OMR for attempt in '${data.status}' state.`);
       }
 
-      const finalDeadlineMs = data.finalDeadline ? new Date(data.finalDeadline).getTime() : now.getTime();
-      const submittedWithinWindow = now.getTime() <= finalDeadlineMs + 30 * 60 * 1000;
-
       tx.update(attRef, {
         status: "recognizing",
-        omrUploadedAt: nowIso,
-        submittedWithinWindow,
         updatedAt: nowIso,
       });
       return data;
@@ -140,19 +148,26 @@ export async function POST(req: NextRequest) {
       uploadIds.push(uploadId);
     }
 
-    const recognition = await recognizeOMRPages({
+    const recognition = manual ? {
+      answers: Array.from({ length: 180 }, (_, index) => ({
+        questionNumber: index + 1, selectedOptions: [], status: "unanswered" as const, confidence: 0, needsReview: true,
+      })),
+      reviewRequiredCount: 180,
+      rejectedPages: [],
+    } : await recognizeOMRPages({
       examId: attempt.examId,
       pages: pages.map((p) => ({ pageNumber: p.pageNumber, buffer: p.buffer })),
+      layout,
     });
 
     if (recognition.rejectedPages.length > 0) {
       await attRef.update({
-        status: "awaiting_omr",
+        status: attempt.status === "review_required" ? "review_required" : "awaiting_omr",
         updatedAt: new Date().toISOString(),
       });
       return NextResponse.json(
         {
-          error: "One or more OMR images could not be read reliably.",
+          error: recognition.rejectedPages.map(({ reason }) => reason).join(" "),
           rejectedPages: recognition.rejectedPages,
         },
         { status: 422 }
@@ -169,14 +184,22 @@ export async function POST(req: NextRequest) {
       studentId: auth.user.uid,
       examId: attempt.examId,
       templateVersion: "v1",
+      entryMode: manual ? "manual" : "scan",
+      sheetLayout: layout,
       answers: storedAnswers,
       reviewRequiredCount: recognition.reviewRequiredCount,
       recognizedAt: new Date().toISOString(),
     });
 
+    const finalDeadlineMs = attempt.finalDeadline ? new Date(attempt.finalDeadline).getTime() : now.getTime();
+    const uploadedAt = attempt.omrUploadedAt ?? nowIso;
     batch.update(attRef, {
       status: "review_required",
       omrUploadIds: uploadIds,
+      omrEntryMode: manual ? "manual" : "scan",
+      omrSheetLayout: layout,
+      omrUploadedAt: uploadedAt,
+      submittedWithinWindow: attempt.submittedWithinWindow ?? new Date(uploadedAt).getTime() <= finalDeadlineMs + 30 * 60 * 1000,
       responses: storedAnswers,
       updatedAt: new Date().toISOString(),
     });
@@ -185,14 +208,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       attemptId,
       status: "review_required",
+      uploadIds,
       reviewRequiredCount: recognition.reviewRequiredCount,
       answers: storedAnswers,
     });
-  } catch {
+  } catch (error) {
     await attRef.update({
-      status: "awaiting_omr",
+      status: attempt.status === "review_required" ? "review_required" : "awaiting_omr",
       updatedAt: new Date().toISOString(),
     });
-    return NextResponse.json({ error: "OMR recognition could not finish. Try the upload again." }, { status: 500 });
+    if (isGeminiMinuteLimit(error)) {
+      return NextResponse.json({ error: "The scanner is busy. Try again in a minute, or enter your answers manually." },
+        { status: 429, headers: { "Retry-After": "60" } });
+    }
+    if (isGeminiCapacityError(error)) {
+      return NextResponse.json({ error: "The scanner has reached its usage limit. Enter your answers manually to finish this mock." }, { status: 429 });
+    }
+    if (error instanceof Error && /\bUNAVAILABLE\b|high demand|timed out/i.test(error.message)) {
+      return NextResponse.json(
+        { error: "The scanning service could not respond. Try again later or enter your answers manually." },
+        { status: 503, headers: { "Retry-After": "60" } }
+      );
+    }
+    console.warn("OMR scan failed", { errorType: error instanceof Error ? error.name : typeof error });
+    return NextResponse.json({ error: "The scanner could not finish. Use a clear photo of the Kavitha Q001–Q180 sheet, or enter your answers manually." }, { status: 503 });
   }
 }

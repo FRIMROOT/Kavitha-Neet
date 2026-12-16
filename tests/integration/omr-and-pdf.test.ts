@@ -4,6 +4,8 @@ import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStre
 import { describe, expect, it } from "vitest";
 import { generateStandardOMRPdf } from "@/lib/omr/omr-pdf-generator";
 import { preprocessOMRPage, preprocessOfficialSinglePageOMR } from "@/lib/omr/omr-processor";
+import { recognizeKavithaPage } from "@/lib/omr/kavitha-page-reader";
+import { KAVITHA_OMR_PAGE as layout } from "@/lib/omr/kavitha-page-geometry";
 import { OMRRecognitionSectionSchema } from "@/schemas/ai-schemas";
 import { generateQuestionBookletPdf } from "@/lib/exams/question-booklet-pdf";
 import { printableDiagramSvg } from "@/lib/exams/diagram-svg";
@@ -90,6 +92,44 @@ describe("Printable question booklet", () => {
 });
 
 describe("OMR PDF Generation & Sharp Image Preprocessing Integration", () => {
+  it("reads the numbered grid from its four corner squares without Gemini and flags double marks", async () => {
+    const marked = new Map([[1, [2]], [23, [4]], [46, [1, 3]], [91, [4]], [180, [3]]]);
+    let print = "";
+    for (const x of [layout.markerLeft, layout.width - layout.markerLeft]) {
+      for (const y of [layout.markerTop, layout.height - layout.markerBottomInset]) {
+        print += `<rect x="${x - 5}" y="${y - 5}" width="10" height="10"/>`;
+      }
+    }
+    const markersOnly = print;
+    for (let q = 1; q <= 180; q++) {
+      const col = Math.floor((q - 1) / 45);
+      const row = (q - 1) % 45;
+      const y = layout.gridTop + layout.headerHeight + layout.firstRowInset + row * layout.rowStep;
+      const origin = layout.gridLeft + col * (layout.columnWidth + layout.columnGap) + layout.firstBubbleInset;
+      for (let option = 1; option <= 4; option++) {
+        const x = origin + (option - 1) * layout.bubbleStep;
+        const filled = marked.get(q)?.includes(option);
+        print += `<circle cx="${x}" cy="${y}" r="${layout.bubbleRadius}" fill="${filled ? "#202034" : "none"}" stroke="#a62569" stroke-width=".75"/>`;
+        if (!filled) print += `<text x="${x}" y="${y + 1.5}" fill="#666" font-size="5" text-anchor="middle">${option}</text>`;
+      }
+    }
+    const photograph = (drawing: string) => sharp(Buffer.from(
+      `<svg width="1360" height="1840" viewBox="0 0 680 920">
+        <rect width="680" height="920" fill="#836950"/>
+        <g transform="translate(61,22) rotate(2.8) skewX(-2)">
+          <rect width="${layout.width}" height="${layout.height}" fill="#e9e3d1"/>
+          ${drawing}
+        </g>
+      </svg>`
+    )).jpeg({ quality: 78 }).toBuffer();
+    const result = await recognizeKavithaPage(await photograph(print));
+    expect(result?.map(({ selectedOptions }) => selectedOptions)).toEqual(
+      Array.from({ length: 180 }, (_, index) => marked.get(index + 1) ?? [])
+    );
+    expect(result?.[45]).toMatchObject({ status: "multiple_marked", needsReview: true });
+    expect(await recognizeKavithaPage(await photograph(markersOnly))).toBeNull();
+  });
+
   it("generates an official 1-page A4 NTA OMR PDF covering all 180 questions", async () => {
     const bytes = await generateStandardOMRPdf({
       examId: "exam_20261206",

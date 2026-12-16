@@ -182,7 +182,8 @@ export const OMRBubbleResultSchema = z.object({
 export const OMRRecognitionSectionSchema = z.object({
   examId: z.string().min(1),
   templateVersion: z.string().min(1),
-  answers: z.array(OMRBubbleResultSchema).min(1).max(180),
+  unsupportedTemplate: z.boolean().optional(),
+  answers: z.array(OMRBubbleResultSchema).max(180),
 });
 
 export const WrongAnswerTeachingItemSchema = z.object({

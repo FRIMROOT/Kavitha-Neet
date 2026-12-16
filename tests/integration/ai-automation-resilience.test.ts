@@ -5,9 +5,10 @@ import { hasAnswerLeakage, verifyFourDistinctOptions } from "@/lib/ai/exam/quest
 import { pickSubjectQuestions } from "@/lib/scheduling/exam-assembler";
 import type { SanitizedQuestion } from "@/types/domain";
 
-const { mockGenerateContent, mockConstructorKeys, mockUsageDoc, mockCachedExplanations, mockAiJobsWritten } =
+const { mockGenerateContent, mockCountTokens, mockConstructorKeys, mockUsageDoc, mockCachedExplanations, mockAiJobsWritten } =
   vi.hoisted(() => ({
     mockGenerateContent: vi.fn(),
+    mockCountTokens: vi.fn(),
     mockConstructorKeys: [] as string[],
     mockUsageDoc: new Map<string, Record<string, unknown>>(),
     mockCachedExplanations: new Map<string, Record<string, unknown>>(),
@@ -17,7 +18,7 @@ const { mockGenerateContent, mockConstructorKeys, mockUsageDoc, mockCachedExplan
 vi.mock("@google/genai", () => {
   return {
     GoogleGenAI: class MockGoogleGenAI {
-      models = { generateContent: mockGenerateContent };
+      models = { generateContent: mockGenerateContent, countTokens: mockCountTokens };
       constructor(opts: { apiKey?: string }) {
         mockConstructorKeys.push(opts.apiKey || "");
       }
@@ -29,7 +30,7 @@ vi.mock("@/lib/firebase/admin", () => {
   const makeDocRef = (col: string, id: string) => ({
     id,
     get: async () => {
-      if (col === "aiUsage") {
+      if (col === "aiUsage" || col === "aiQuotaWindows") {
         const d = mockUsageDoc.get(id);
         return { exists: Boolean(d), id, data: () => d };
       }
@@ -41,7 +42,7 @@ vi.mock("@/lib/firebase/admin", () => {
     },
     set: async (data: Record<string, unknown>) => {
       if (col === "aiJobs") mockAiJobsWritten.push(data);
-      if (col === "aiUsage") mockUsageDoc.set(id, data);
+      if (col === "aiUsage" || col === "aiQuotaWindows") mockUsageDoc.set(id, data);
       if (col === "aiExplanations") mockCachedExplanations.set(id, data);
     },
   });
@@ -95,6 +96,7 @@ const SampleSchema = z.object({ ok: z.boolean(), note: z.string() });
 describe("AI Automation Isolation, Fault Injection & Resilience", () => {
   beforeEach(() => {
     mockGenerateContent.mockReset();
+    mockCountTokens.mockReset();
     mockConstructorKeys.length = 0;
     mockUsageDoc.clear();
     mockCachedExplanations.clear();
@@ -104,7 +106,30 @@ describe("AI Automation Isolation, Fault Injection & Resilience", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it("reserves media tokens from Gemini rather than budgeting the encoded image bytes", async () => {
+    vi.stubEnv("GEMINI_PROJECT_INPUT_TPM_LIMIT", "70000");
+    const image = { mimeType: "image/jpeg", base64Data: "A".repeat(100_000) };
+    mockCountTokens.mockResolvedValue({ totalTokens: 700 });
+    mockGenerateContent.mockResolvedValue({ text: JSON.stringify({ ok: true, note: "read" }) });
+    const result = await callCoreExamAI({
+      promptVersion: "v1", taskName: "omr_media_budget", priority: "critical",
+      prompt: "Read the marks.", inlineImages: [image], schema: SampleSchema,
+    });
+    expect(result.data.ok).toBe(true);
+    expect(mockCountTokens).toHaveBeenCalledTimes(1);
+    expect(mockUsageDoc.get("project")?.inputTokensToday).toBeLessThan(2_000);
+    await callLearningAI({ promptVersion: "v1", taskName: "teacher_after_scan", prompt: "Explain gravity.", schema: SampleSchema });
+    expect(mockCountTokens).toHaveBeenCalledTimes(1);
+    mockCountTokens.mockResolvedValue({ totalTokens: 70_000 });
+    await expect(callCoreExamAI({
+      promptVersion: "v1", taskName: "oversized_omr_input", priority: "critical",
+      prompt: "Read the marks.", inlineImages: [image], schema: SampleSchema,
+    })).rejects.toThrow(/rolling-minute/);
+    expect(mockGenerateContent).toHaveBeenCalledTimes(2);
   });
 
   it("isolates Core Exam AI and Learning AI API keys strictly", async () => {

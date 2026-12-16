@@ -271,6 +271,8 @@ export interface ScoreBreakdown {
   scoringVersion: string;
 }
 
+export type OMRSheetLayout = "single" | "red-ab" | "legacy";
+
 export interface ExamAttemptRecord {
   id: string;
   studentId: string;
@@ -288,6 +290,8 @@ export interface ExamAttemptRecord {
   graceSecondsUsed: number;
   durationSecondsObserved: number;
   omrUploadIds: string[];
+  omrEntryMode?: "scan" | "manual";
+  omrSheetLayout?: OMRSheetLayout;
   assignedQuestionIds?: string[];
   responses: OMRBubbleAnswer[];
   scoreBreakdown?: ScoreBreakdown;
